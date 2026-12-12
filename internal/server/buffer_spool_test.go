@@ -431,6 +431,12 @@ func TestResponseBufferMiddleware_ErrorDropsTheTargetsFraming(t *testing.T) {
 			target := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				w.Header().Set("Content-Length", "64")
 				w.Header().Set("Content-Encoding", "gzip")
+				w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
+				w.Header().Set("Expires", "Thu, 01 Dec 2099 16:00:00 GMT")
+				w.Header().Set("ETag", `"abc"`)
+				w.Header().Set("Last-Modified", "Wed, 21 Oct 2015 07:28:00 GMT")
+				w.Header().Set("Content-Disposition", "attachment; filename=report.csv")
+				w.Header().Set("Accept-Ranges", "bytes")
 				_, _ = io.WriteString(w, strings.Repeat("b", 64))
 			})
 
@@ -442,8 +448,12 @@ func TestResponseBufferMiddleware_ErrorDropsTheTargetsFraming(t *testing.T) {
 			handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "http://app.example.com/", nil))
 
 			assert.Equal(t, tt.expected, rec.Code)
-			assert.Empty(t, rec.Header().Get("Content-Length"))
-			assert.Empty(t, rec.Header().Get("Content-Encoding"))
+			// Nor its validators and freshness: a 507 is transient, and a cache
+			// downstream must not keep the error page for the asset's lifetime.
+			for _, name := range []string{"Content-Length", "Content-Encoding", "Expires", "ETag", "Last-Modified", "Content-Disposition", "Accept-Ranges"} {
+				assert.Empty(t, rec.Header().Get(name), name)
+			}
+			assert.Equal(t, "no-store", rec.Header().Get("Cache-Control"))
 		})
 	}
 }

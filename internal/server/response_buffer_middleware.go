@@ -63,10 +63,7 @@ func (h *ResponseBufferMiddleware) ServeHTTP(w http.ResponseWriter, r *http.Requ
 
 	err := responseWriter.Send()
 	if err != nil {
-		// The error page writes a short, uncompressed body: the target's
-		// framing describes the one that was refused.
-		w.Header().Del("Content-Length")
-		w.Header().Del("Content-Encoding")
+		discardRefusedResponseHeaders(w.Header())
 
 		if errors.Is(err, ErrMaximumSizeExceeded) {
 			slog.Info("Response exceeded max response limit", "path", r.URL.Path)
@@ -80,6 +77,28 @@ func (h *ResponseBufferMiddleware) ServeHTTP(w http.ResponseWriter, r *http.Requ
 		}
 		return
 	}
+}
+
+// refusedResponseHeaders describe the target's response, which the client will
+// not get: its framing would truncate or garble the error page, and its
+// validators and freshness would let a cache keep that page as the resource.
+var refusedResponseHeaders = []string{
+	"Content-Length",
+	"Content-Encoding",
+	"Content-Disposition",
+	"Accept-Ranges",
+	"ETag",
+	"Last-Modified",
+	"Expires",
+}
+
+func discardRefusedResponseHeaders(header http.Header) {
+	for _, name := range refusedResponseHeaders {
+		header.Del(name)
+	}
+
+	// A 500 or 507 here is about this moment's limits, not the resource.
+	header.Set("Cache-Control", "no-store")
 }
 
 func (h *ResponseBufferMiddleware) bufferSpool() *BufferSpool {

@@ -1,6 +1,7 @@
 package server
 
 import (
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -494,4 +495,74 @@ func TestBufferSpool_LimitStatusSurvivesTheCache(t *testing.T) {
 		assert.NotEqual(t, cacheStatusHit, rec.Header().Get("X-Cache"))
 	}
 	assert.Equal(t, int64(2), reached.Load(), "nothing may be stored from a response that was never written")
+}
+
+// failingClientWriter is a client that hangs up after failAfter bytes.
+type failingClientWriter struct {
+	header    http.Header
+	written   int
+	failAfter int
+	headers   int
+}
+
+func (w *failingClientWriter) Header() http.Header { return w.header }
+func (w *failingClientWriter) WriteHeader(int)     { w.headers++ }
+func (w *failingClientWriter) Write(p []byte) (int, error) {
+	if w.written+len(p) > w.failAfter {
+		return 0, errors.New("write: broken pipe")
+	}
+	w.written += len(p)
+	return len(p), nil
+}
+
+// A client that hangs up halfway through a spilled response must not leave the
+// half it got behind as the cached resource.
+func TestBufferSpool_ClientHangupMidSendIsNotCached(t *testing.T) {
+	spool := NewBufferSpool(t.TempDir(), 0)
+	body := strings.Repeat("b", 200000)
+	target := func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "public, max-age=60")
+		w.Header().Set("Content-Type", "text/plain")
+		w.Header().Set("Content-Length", strconv.Itoa(len(body)))
+		_, _ = io.WriteString(w, body)
+	}
+
+	cache, reached := testCacheHandler(t, CacheOptions{Enabled: true}, func(w http.ResponseWriter, r *http.Request) {
+		(&ResponseBufferMiddleware{maxMemBytes: 1024, spool: spool, next: http.HandlerFunc(target)}).ServeHTTP(w, r)
+	})
+
+	first := &failingClientWriter{header: http.Header{}, failAfter: 50000}
+	cache.ServeHTTP(first, httptest.NewRequest(http.MethodGet, "http://app.example.com/asset.js", nil))
+
+	second := getCached(cache, "http://app.example.com/asset.js")
+	assert.Equal(t, len(body), second.Body.Len())
+	assert.Equal(t, cacheStatusMiss, second.Header().Get("X-Cache"))
+	assert.Equal(t, int64(2), reached.Load())
+}
+
+// Once the headers are out, a failed send is a client that went away: there
+// is no error page left to render, and asking for one writes a second header.
+func TestResponseBufferMiddleware_FailedSendAfterTheHeaderRecordsNoError(t *testing.T) {
+	spool := NewBufferSpool(t.TempDir(), 0)
+	target := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Length", "4096")
+		w.WriteHeader(http.StatusOK) // as ReverseProxy always does
+		_, _ = io.WriteString(w, strings.Repeat("b", 4096))
+	})
+
+	handler, err := WithErrorPageMiddleware(pages.DefaultErrorPages, true,
+		&ResponseBufferMiddleware{maxMemBytes: 1024, spool: spool, next: target})
+	require.NoError(t, err)
+
+	client := &failingClientWriter{header: http.Header{}, failAfter: 100}
+	handler.ServeHTTP(client, httptest.NewRequest(http.MethodGet, "http://app.example.com/", nil))
+
+	assert.Equal(t, 1, client.headers)
+}
+
+func TestResponseBufferMiddleware_ErrorDropsContentRange(t *testing.T) {
+	header := http.Header{}
+	header.Set("Content-Range", "bytes 0-63/128")
+	discardRefusedResponseHeaders(header)
+	assert.Empty(t, header.Get("Content-Range"))
 }

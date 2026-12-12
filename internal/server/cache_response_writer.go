@@ -77,16 +77,23 @@ func (w *cachingResponseWriter) Write(data []byte) (int, error) {
 		w.WriteHeader(http.StatusOK)
 	}
 
+	n, err := w.ResponseWriter.Write(data)
+
 	if w.capturing {
-		if int64(len(w.body)+len(data)) > w.options.maxBodySize() {
+		switch {
+		case err != nil || n < len(data):
+			// The client went away mid-body. What it got is not the response,
+			// and storing it would serve the truncation to everyone after.
+			w.refuse(cacheRefusalIncomplete)
+		case int64(len(w.body)+len(data)) > w.options.maxBodySize():
 			// Too big to keep, but the client asked for all of it.
 			w.refuse(cacheRefusalTooLarge)
-		} else {
+		default:
 			w.body = append(w.body, data...)
 		}
 	}
 
-	return w.ResponseWriter.Write(data)
+	return n, err
 }
 
 func (w *cachingResponseWriter) Flush() {

@@ -63,6 +63,14 @@ func (h *ResponseBufferMiddleware) ServeHTTP(w http.ResponseWriter, r *http.Requ
 
 	err := responseWriter.Send()
 	if err != nil {
+		// A buffer that refused nothing failed while sending: the client went
+		// away with the headers already out, so there is no error page left
+		// to render, and asking for one would write a second header.
+		if responseWriter.buffer.Err() == nil {
+			slog.Info("Error sending buffered response", "path", r.URL.Path, "error", err)
+			return
+		}
+
 		discardRefusedResponseHeaders(w.Header())
 
 		if errors.Is(err, ErrMaximumSizeExceeded) {
@@ -86,6 +94,7 @@ var refusedResponseHeaders = []string{
 	"Content-Length",
 	"Content-Encoding",
 	"Content-Disposition",
+	"Content-Range",
 	"Accept-Ranges",
 	"ETag",
 	"Last-Modified",

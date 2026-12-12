@@ -84,6 +84,12 @@ type deadlineResponseWriter struct {
 }
 
 func (w *deadlineResponseWriter) WriteHeader(statusCode int) {
+	if isInformational(statusCode) {
+		// Whether the response is a stream is up to the status after this one.
+		w.ResponseWriter.WriteHeader(statusCode)
+		return
+	}
+
 	if !w.headerWritten {
 		w.headerWritten = true
 

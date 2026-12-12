@@ -110,6 +110,12 @@ type compressingResponseWriter struct {
 }
 
 func (w *compressingResponseWriter) WriteHeader(statusCode int) {
+	if isInformational(statusCode) {
+		// An interim response has no body to encode and decides nothing.
+		w.ResponseWriter.WriteHeader(statusCode)
+		return
+	}
+
 	if w.headerSeen {
 		return
 	}

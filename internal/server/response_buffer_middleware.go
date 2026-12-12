@@ -2,12 +2,38 @@ package server
 
 import (
 	"bufio"
+	"context"
 	"errors"
 	"log/slog"
 	"net"
 	"net/http"
+	"slices"
 	"strings"
 )
+
+// A constant, unlike the other keys: a constant converts to the interface that
+// Value takes without allocating, and this lookup runs on every buffered
+// response.
+const contextKeyResponseFraming = contextKey("response-framing")
+
+// responseFraming carries what the upstream said about the length of its body
+// from the proxy's ModifyResponse hook to the buffer. The buffer cannot read it
+// off the headers itself: ReverseProxy strips Transfer-Encoding, like every
+// hop-by-hop header, before it writes them.
+type responseFraming struct {
+	unknownLength bool
+}
+
+// recordResponseFraming notes whether res arrived without a declared length. It
+// does nothing for a request that is not being buffered.
+func recordResponseFraming(res *http.Response) {
+	framing, _ := res.Request.Context().Value(contextKeyResponseFraming).(*responseFraming)
+	if framing == nil {
+		return
+	}
+
+	framing.unknownLength = res.ContentLength < 0 || slices.Contains(res.TransferEncoding, "chunked")
+}
 
 type ResponseBufferMiddleware struct {
 	maxMemBytes int64
@@ -28,6 +54,10 @@ func (h *ResponseBufferMiddleware) ServeHTTP(w http.ResponseWriter, r *http.Requ
 	responseWriter := &bufferedResponseWriter{ResponseWriter: w, statusCode: http.StatusOK, buffer: responseBuffer}
 	defer responseBuffer.Close()
 
+	// The writer's own field, so the proxy has somewhere to record the framing
+	// without another allocation per response.
+	r = r.WithContext(context.WithValue(r.Context(), contextKeyResponseFraming, &responseWriter.framing))
+
 	h.next.ServeHTTP(responseWriter, r)
 
 	err := responseWriter.Send()
@@ -47,6 +77,7 @@ type bufferedResponseWriter struct {
 	http.ResponseWriter
 	statusCode    int
 	buffer        *Buffer
+	framing       responseFraming
 	hijacked      bool
 	headerWritten bool
 	bypass        bool
@@ -73,6 +104,13 @@ func (w *bufferedResponseWriter) Header() http.Header {
 }
 
 func (w *bufferedResponseWriter) WriteHeader(statusCode int) {
+	if isInformational(statusCode) {
+		// Nothing about the response is known yet, and the client is meant to
+		// act on the hints while it waits, so they go out now.
+		w.ResponseWriter.WriteHeader(statusCode)
+		return
+	}
+
 	if !w.headerWritten {
 		w.statusCode = statusCode
 		w.headerWritten = true
@@ -90,12 +128,11 @@ func (w *bufferedResponseWriter) ShouldSwitchToUnbuffered() bool {
 		return true
 	}
 
-	// Check for chunked transfer encoding - RFC 7230 indicates this is for streaming
-	if w.Header().Get("Transfer-Encoding") == "chunked" {
-		return true
-	}
-
-	return false
+	// A body of unknown length -- chunked, or delimited by the connection
+	// closing -- is one the app is producing as it goes: a streamed download,
+	// NDJSON, a long poll. Holding it back until the end defeats it. A body
+	// framed with a Content-Length stays buffered.
+	return w.framing.unknownLength
 }
 
 func (w *bufferedResponseWriter) SwitchToUnbuffered() {

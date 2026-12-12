@@ -228,6 +228,12 @@ type sessionAffinityWriter struct {
 }
 
 func (w *sessionAffinityWriter) WriteHeader(statusCode int) {
+	if isInformational(statusCode) {
+		// The pin belongs on the response, which follows.
+		w.ResponseWriter.WriteHeader(statusCode)
+		return
+	}
+
 	if !w.headerWritten && w.cookie != nil {
 		http.SetCookie(w.ResponseWriter, w.cookie)
 	}

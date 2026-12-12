@@ -614,6 +614,38 @@ Things worth knowing:
   is not a redirect fails the deploy rather than the request.
 
 
+### Buffering requests and responses
+
+With `--buffer-requests` the proxy reads a whole request body before it opens a
+connection to your app. With `--buffer-responses` it reads a whole response that
+declares a `Content-Length`, other than an event stream, before it starts
+sending it, so a slow client cannot hold an app worker on that response:
+
+    dash-proxy deploy service1 --target web-1:3000 --buffer-responses \
+      --buffer-memory 1048576 --max-response-body 104857600
+
+Bodies past `--buffer-memory` spill to a temporary file. A request over
+`--max-request-body` gets a `413`, and a buffered response over
+`--max-response-body` a `500`.
+
+Things worth knowing:
+
+* **Only a response with a `Content-Length` is buffered.** An event stream, and
+  anything your app sends chunked or without a length -- `ActionController::Live`,
+  NDJSON, a long poll, a streamed download -- goes to the client as it is
+  written, and `--max-response-body` does not cap it. `--request-timeout` still
+  applies to it; only event streams and WebSockets are exempt.
+* **A stream is compressed from its first flush.** With `--compress`, a streamed
+  response whose first flush is under `--compress-min-length` goes out
+  uncompressed in full, as described under Compressing responses below.
+* **An app that compresses in Rack streams too.** `Rack::Deflater` and
+  `Rack::Brotli` answer chunked, so their responses bypass the buffer and lose
+  slow-client protection. Let the proxy compress instead (`--compress`, below).
+* **Interim responses go out at once.** A `103 Early Hints` from your app reaches
+  the client while the response itself is still being buffered, compressed or
+  cached, so the browser can start fetching what it names. The proxy never
+  carries its headers over to the final response, and never caches it.
+
 ### Compressing responses
 
 The proxy can encode responses on their way back to the client, so your app does

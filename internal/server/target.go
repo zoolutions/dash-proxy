@@ -453,9 +453,12 @@ func (t *Target) rewrite(req *httputil.ProxyRequest) {
 	t.traceRequest(req)
 }
 
-// modifyResponse is the proxy's ModifyResponse hook. The queue time is read first,
-// so a rule removing Server-Timing from what clients see leaves it measured.
+// modifyResponse is the proxy's ModifyResponse hook. It runs before the headers
+// are written, while the upstream's framing is still visible. The queue time is
+// read before the rules, so a rule removing Server-Timing from what clients see
+// leaves it measured.
 func (t *Target) modifyResponse(res *http.Response) error {
+	recordResponseFraming(res)
 	t.recordQueueTime(res)
 	return t.applyResponseHeaderRules(res)
 }
@@ -654,6 +657,11 @@ func (w *targetResponseWriter) Header() http.Header {
 }
 
 func (w *targetResponseWriter) WriteHeader(statusCode int) {
+	if isInformational(statusCode) {
+		w.writeInformational(statusCode)
+		return
+	}
+
 	if w.cookieScope != nil {
 		w.cookieScope.ApplyToHeader(w.header)
 	}
@@ -661,6 +669,21 @@ func (w *targetResponseWriter) WriteHeader(statusCode int) {
 
 	w.ResponseWriter.WriteHeader(statusCode)
 	w.headerWritten = true
+}
+
+// writeInformational sends an interim response with the headers set for it, and
+// then puts the outgoing headers back as they were. ReverseProxy clears only
+// this writer's own map after a 1xx, so without the restore the hints would go
+// out again on the final response.
+func (w *targetResponseWriter) writeInformational(statusCode int) {
+	header := w.ResponseWriter.Header()
+	saved := header.Clone()
+
+	maps.Copy(header, w.header)
+	w.ResponseWriter.WriteHeader(statusCode)
+
+	clear(header)
+	maps.Copy(header, saved)
 }
 
 func (w *targetResponseWriter) Write(b []byte) (int, error) {

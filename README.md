@@ -614,6 +614,33 @@ Things worth knowing:
   is not a redirect fails the deploy rather than the request.
 
 
+### Buffering requests and responses
+
+With `--buffer-requests` the proxy reads a whole request body before it opens a
+connection to your app, and with `--buffer-responses` it reads a whole response
+before it starts sending it, so a slow client never holds an app worker:
+
+    dash-proxy deploy service1 --target web-1:3000 --buffer-responses \
+      --buffer-memory 1048576 --max-response-body 104857600
+
+Bodies past `--buffer-memory` spill to a temporary file. A request over
+`--max-request-body` gets a `413`, and a buffered response over
+`--max-response-body` a `500`.
+
+Things worth knowing:
+
+* **Only a response with a `Content-Length` is buffered.** Anything your app
+  sends chunked or without a length -- an event stream, `ActionController::Live`,
+  NDJSON, a long poll, a streamed download -- goes to the client as it is
+  written, and `--max-response-body` does not cap it.
+* **An app that compresses in Rack streams too.** `Rack::Deflater` and
+  `Rack::Brotli` answer chunked, so their responses bypass the buffer and lose
+  slow-client protection. Let the proxy compress instead (`--compress`, below).
+* **Interim responses go out at once.** A `103 Early Hints` from your app reaches
+  the client while the response itself is still being buffered, compressed or
+  cached, so the browser can start fetching what it names. Its headers are not
+  repeated on the final response, and it is never cached.
+
 ### Compressing responses
 
 The proxy can encode responses on their way back to the client, so your app does

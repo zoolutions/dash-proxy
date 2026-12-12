@@ -429,6 +429,12 @@ func newLoadBalancerReponseWriter(w http.ResponseWriter, writerAffinityTimeout t
 }
 
 func (w *loadBalancerResponseWriter) WriteHeader(statusCode int) {
+	if isInformational(statusCode) {
+		// The cookie belongs on the response, which follows.
+		w.ResponseWriter.WriteHeader(statusCode)
+		return
+	}
+
 	w.setWriterAffinityCookie()
 
 	w.ResponseWriter.WriteHeader(statusCode)

@@ -47,6 +47,12 @@ type interceptingResponseWriter struct {
 }
 
 func (w *interceptingResponseWriter) WriteHeader(statusCode int) {
+	if isInformational(statusCode) {
+		// The status that decides interception has not arrived yet.
+		w.ResponseWriter.WriteHeader(statusCode)
+		return
+	}
+
 	if w.headerWritten {
 		return
 	}

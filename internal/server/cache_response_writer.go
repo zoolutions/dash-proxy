@@ -54,6 +54,12 @@ type cachingResponseWriter struct {
 }
 
 func (w *cachingResponseWriter) WriteHeader(statusCode int) {
+	if isInformational(statusCode) {
+		// Not the response, so not something to store or label.
+		w.ResponseWriter.WriteHeader(statusCode)
+		return
+	}
+
 	if w.wroteHeader {
 		return
 	}

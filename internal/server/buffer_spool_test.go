@@ -395,3 +395,18 @@ func TestConfigureBufferSpool_UnwritableDefaultOnlyWarns(t *testing.T) {
 	require.NoError(t, ConfigureBufferSpool("", 0))
 	assert.Equal(t, dir, currentBufferSpool().Dir())
 }
+
+func TestConfigureBufferSpool_MissingDefaultOnlyWarns(t *testing.T) {
+	t.Cleanup(func() { activeBufferSpool.Store(nil) })
+
+	parent := t.TempDir()
+	require.NoError(t, os.Chmod(parent, 0o500))
+	t.Cleanup(func() { _ = os.Chmod(parent, 0o700) })
+	t.Setenv("TMPDIR", filepath.Join(parent, "missing"))
+
+	if err := os.Mkdir(filepath.Join(parent, "probe"), 0o700); err == nil {
+		t.Skip("running as a user that can write anywhere")
+	}
+
+	require.NoError(t, ConfigureBufferSpool("", 0))
+}

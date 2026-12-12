@@ -67,7 +67,10 @@ func ConfigureBufferSpool(dir string, limit int64) error {
 
 	removed, err := spool.RemoveLeftovers()
 	if err != nil {
-		return fmt.Errorf("unable to read buffer directory %s: %w", spool.dir, err)
+		if dir != "" {
+			return fmt.Errorf("unable to read buffer directory %s: %w", spool.dir, err)
+		}
+		slog.Warn("Unable to clear leftover buffer spill files", "dir", spool.dir, "error", err)
 	}
 	if removed > 0 {
 		slog.Info("Removed leftover buffer spill files", "dir", spool.dir, "count", removed)

@@ -63,9 +63,10 @@ func (h *ResponseBufferMiddleware) ServeHTTP(w http.ResponseWriter, r *http.Requ
 
 	err := responseWriter.Send()
 	if err != nil {
-		// A buffer that refused nothing failed while sending: the client went
-		// away with the headers already out, so there is no error page left
-		// to render, and asking for one would write a second header.
+		// A buffer that refused nothing failed while sending, with the headers
+		// already out: either the client went away or the spill file failed to
+		// read back. There is no error page left to render, and asking for one
+		// would write a second header.
 		if responseWriter.buffer.Err() == nil {
 			if errors.Is(err, ErrBufferSpillRead) {
 				slog.Error("Error reading back a buffered response", "path", r.URL.Path, "error", err)

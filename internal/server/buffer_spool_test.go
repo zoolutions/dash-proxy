@@ -592,3 +592,24 @@ func TestBuffer_SendReportsAClientWriteFailureAsItIs(t *testing.T) {
 	require.Error(t, err)
 	assert.NotErrorIs(t, err, ErrBufferSpillRead)
 }
+
+type countingWriter struct{ writes int }
+
+func (w *countingWriter) Write(p []byte) (int, error) {
+	w.writes++
+	return len(p), nil
+}
+
+// An in-memory body goes out in one write, through bytes.Buffer's WriteTo,
+// with no copy buffer allocated: this runs for every buffered response.
+func TestBuffer_SendWritesAnInMemoryBodyInOneWrite(t *testing.T) {
+	buffer := newBuffer(0, 1<<20, NewBufferSpool(t.TempDir(), 0))
+	defer buffer.Close()
+
+	_, err := buffer.Write(make([]byte, 100*1024))
+	require.NoError(t, err)
+
+	out := &countingWriter{}
+	require.NoError(t, buffer.Send(out))
+	assert.Equal(t, 1, out.writes)
+}

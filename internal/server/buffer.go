@@ -27,6 +27,7 @@ type Buffer struct {
 	diskReserved     int64
 	err              error
 	reader           io.Reader
+	spillReader      *readErrorRecorder
 	closeOnce        sync.Once
 }
 
@@ -124,9 +125,8 @@ func (b *Buffer) Err() error {
 // wrapped in ErrBufferSpillRead, so it can be told apart from w failing.
 func (b *Buffer) Send(w io.Writer) error {
 	b.setReader()
-	reader := &readErrorRecorder{reader: b.reader}
-	_, err := io.Copy(w, reader)
-	if err != nil && reader.err != nil {
+	_, err := io.Copy(w, b.reader)
+	if err != nil && b.spillReader != nil && b.spillReader.err != nil {
 		return fmt.Errorf("%w: %w", ErrBufferSpillRead, err)
 	}
 	return err
@@ -200,7 +200,10 @@ func (b *Buffer) setReader() {
 	if b.reader == nil {
 		if b.diskBuffer != nil {
 			b.diskBuffer.Seek(0, 0)
-			b.reader = io.MultiReader(&b.memoryBuffer, b.diskBuffer)
+			// Only the file can fail to read; the memory part, and a body that
+			// never spilled, keep bytes.Buffer's WriteTo and its single write.
+			b.spillReader = &readErrorRecorder{reader: b.diskBuffer}
+			b.reader = io.MultiReader(&b.memoryBuffer, b.spillReader)
 		} else {
 			b.reader = &b.memoryBuffer
 		}

@@ -441,3 +441,17 @@ func TestRunCommand_BufferDiskLimitPreRun(t *testing.T) {
 
 	require.ErrorContains(t, runCommand.preRun(runCommand.cmd, nil), "buffer-disk-limit")
 }
+
+// A disk cap that silently reads as "no limit" fails open, so a value that
+// does not parse is refused rather than ignored.
+func TestRunCommand_BufferDiskLimitEnvMustParse(t *testing.T) {
+	testClearEnv(t, "LOG_FORMAT", "TRACE_CONTEXT", "MIN_TLS", "BUFFER_DIR", "BUFFER_DISK_LIMIT")
+	t.Setenv("BUFFER_DISK_LIMIT", "2G")
+
+	globalConfig = server.Config{}
+
+	runCommand := newRunCommand()
+	require.NoError(t, runCommand.cmd.Flags().Parse(nil))
+
+	require.ErrorContains(t, runCommand.preRun(runCommand.cmd, nil), "BUFFER_DISK_LIMIT")
+}

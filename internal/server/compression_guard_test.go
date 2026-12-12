@@ -248,3 +248,29 @@ func encodePadded(t *testing.T, encoding string, body []byte, padding int) []byt
 
 	return out.Bytes()
 }
+
+// A response the guard left uncompressed is still one whose representation
+// depends on Accept-Encoding for other clients, so a cache in front must key
+// on it the same as for any compressible response.
+func TestCompressionMiddleware_DisableOnAuthStillVaries(t *testing.T) {
+	options := CompressionOptions{Encodings: []string{EncodingGzip}, DisableOnAuth: true}
+	req := requestAccepting(EncodingGzip)
+	req.Header.Set("Authorization", "Bearer secret")
+
+	w := runCompression(t, options, req, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html")
+		_, _ = io.WriteString(w, strings.Repeat("kamal-proxy ", 500))
+	})
+
+	assert.Empty(t, w.Header().Get("Content-Encoding"))
+	assert.Equal(t, "Accept-Encoding", w.Header().Get("Vary"))
+}
+
+// A handler that writes nothing leaves the status to whoever is above it --
+// the root error page renders a status the buffers only recorded. Committing a
+// 200 here would turn that page into a 200.
+func TestCompressionMiddleware_WritesNothingWhenTheHandlerWroteNothing(t *testing.T) {
+	w := runCompression(t, defaultCompressionOptions, requestAccepting(EncodingGzip), func(w http.ResponseWriter, r *http.Request) {})
+
+	assert.Empty(t, w.events)
+}

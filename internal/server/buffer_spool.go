@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync/atomic"
 )
 
@@ -49,9 +50,18 @@ func ConfigureBufferSpool(dir string, limit int64) error {
 		return fmt.Errorf("unable to create buffer directory %s: %w", spool.dir, err)
 	}
 
+	// Caught here rather than on the first large body: a fresh volume is
+	// often owned by root, and the proxy does not run as root.
+	probe, err := spool.createSpill()
+	if err != nil {
+		return fmt.Errorf("buffer directory %s is not writable: %w", spool.dir, err)
+	}
+	probe.Close()
+	os.Remove(probe.Name())
+
 	removed, err := spool.RemoveLeftovers()
 	if err != nil {
-		return fmt.Errorf("unable to clear buffer directory %s: %w", spool.dir, err)
+		return fmt.Errorf("unable to read buffer directory %s: %w", spool.dir, err)
 	}
 	if removed > 0 {
 		slog.Info("Removed leftover buffer spill files", "dir", spool.dir, "count", removed)
@@ -75,22 +85,27 @@ func (s *BufferSpool) Used() int64 {
 }
 
 // RemoveLeftovers deletes the spill files in the spool directory, returning how
-// many it removed. Only regular files carrying the spill prefix are touched.
+// many it removed. Only regular files carrying the spill prefix are touched. A
+// file it cannot delete -- another user's, in a shared temp directory -- is
+// logged and left: it must not keep the proxy from starting.
 func (s *BufferSpool) RemoveLeftovers() (int, error) {
-	matches, err := filepath.Glob(filepath.Join(s.dir, bufferSpillPrefix+"*"))
+	entries, err := os.ReadDir(s.dir)
 	if err != nil {
 		return 0, err
 	}
 
 	removed := 0
-	for _, path := range matches {
-		info, err := os.Lstat(path)
-		if err != nil || !info.Mode().IsRegular() {
+	for _, entry := range entries {
+		if !entry.Type().IsRegular() || !strings.HasPrefix(entry.Name(), bufferSpillPrefix) {
 			continue
 		}
 
-		if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
-			return removed, err
+		path := filepath.Join(s.dir, entry.Name())
+		if err := os.Remove(path); err != nil {
+			if !errors.Is(err, os.ErrNotExist) {
+				slog.Warn("Unable to remove leftover buffer spill file", "file", path, "error", err)
+			}
+			continue
 		}
 		removed++
 	}

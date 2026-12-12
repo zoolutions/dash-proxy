@@ -6,12 +6,15 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/basecamp/kamal-proxy/internal/pages"
 )
 
 func TestBufferSpool_SharedLimitRefusesTheSecondSpill(t *testing.T) {
@@ -243,5 +246,131 @@ func TestResponseBufferMiddleware_DiskLimitIs507(t *testing.T) {
 
 	assert.Equal(t, http.StatusInsufficientStorage, rec.Code)
 	assert.NotContains(t, rec.Body.String(), "spooled")
+	assert.Equal(t, int64(0), spool.Used())
+}
+
+// The buffers only record the error status; the root error page above the
+// router renders it. A compressing service sits in between and must not have
+// committed a 200 by then.
+func TestBufferSpool_LimitStatusSurvivesCompressionAndErrorPages(t *testing.T) {
+	compression := CompressionOptions{Encodings: []string{EncodingGzip}}
+
+	tests := []struct {
+		name     string
+		buffer   func(spool *BufferSpool, next http.Handler) http.Handler
+		body     string
+		expected int
+	}{
+		{
+			name: "request over the disk limit",
+			buffer: func(spool *BufferSpool, next http.Handler) http.Handler {
+				return &RequestBufferMiddleware{maxMemBytes: 2, spool: spool, next: next}
+			},
+			body:     strings.Repeat("a", 64),
+			expected: http.StatusRequestEntityTooLarge,
+		},
+		{
+			name: "response over the disk limit",
+			buffer: func(spool *BufferSpool, next http.Handler) http.Handler {
+				return &ResponseBufferMiddleware{maxMemBytes: 2, spool: spool, next: next}
+			},
+			expected: http.StatusInsufficientStorage,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			spool := NewBufferSpool(t.TempDir(), 16)
+			target := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "text/html")
+				w.Header().Set("Content-Length", "64")
+				_, _ = io.WriteString(w, strings.Repeat("b", 64))
+			})
+
+			handler, err := WithErrorPageMiddleware(pages.DefaultErrorPages, true,
+				WithCompressionMiddleware(compression, tt.buffer(spool, target)))
+			require.NoError(t, err)
+
+			req := httptest.NewRequest(http.MethodPost, "http://app.example.com/", strings.NewReader(tt.body))
+			req.Header.Set("Accept-Encoding", "gzip")
+			rec := httptest.NewRecorder()
+			handler.ServeHTTP(rec, req)
+
+			assert.Equal(t, tt.expected, rec.Code)
+			assert.Contains(t, rec.Body.String(), strconv.Itoa(tt.expected))
+		})
+	}
+}
+
+func TestConfigureBufferSpool_RefusesAnUnwritableDirectory(t *testing.T) {
+	t.Cleanup(func() { activeBufferSpool.Store(nil) })
+
+	dir := t.TempDir()
+	require.NoError(t, os.Chmod(dir, 0o500))
+	t.Cleanup(func() { _ = os.Chmod(dir, 0o700) })
+
+	if probe, err := os.CreateTemp(dir, "probe"); err == nil {
+		probe.Close()
+		os.Remove(probe.Name())
+		t.Skip("running as a user that can write anywhere")
+	}
+
+	require.ErrorContains(t, ConfigureBufferSpool(dir, 0), "not writable")
+	assert.Nil(t, activeBufferSpool.Load())
+}
+
+func TestConfigureBufferSpool_LeavesNoProbeBehind(t *testing.T) {
+	t.Cleanup(func() { activeBufferSpool.Store(nil) })
+
+	dir := t.TempDir()
+	require.NoError(t, ConfigureBufferSpool(dir, 0))
+
+	entries, err := os.ReadDir(dir)
+	require.NoError(t, err)
+	assert.Empty(t, entries)
+}
+
+func TestBufferSpool_RemoveLeftoversInADirectoryWithGlobCharacters(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "[spool]")
+	require.NoError(t, os.Mkdir(dir, 0o700))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "proxy-buffer-1"), []byte("orphan"), 0o600))
+
+	removed, err := NewBufferSpool(dir, 0).RemoveLeftovers()
+	require.NoError(t, err)
+	assert.Equal(t, 1, removed)
+	assert.NoFileExists(t, filepath.Join(dir, "proxy-buffer-1"))
+}
+
+// A leftover the proxy cannot delete (another user's, in a shared temp
+// directory) is logged and skipped: it must not keep the proxy from starting.
+func TestBufferSpool_RemoveLeftoversSkipsWhatItCannotDelete(t *testing.T) {
+	dir := t.TempDir()
+	readOnly := filepath.Join(dir, "ro")
+	require.NoError(t, os.Mkdir(readOnly, 0o700))
+	require.NoError(t, os.WriteFile(filepath.Join(readOnly, "proxy-buffer-1"), []byte("orphan"), 0o600))
+	require.NoError(t, os.Chmod(readOnly, 0o500))
+	t.Cleanup(func() { _ = os.Chmod(readOnly, 0o700) })
+
+	if err := os.Remove(filepath.Join(readOnly, "proxy-buffer-1")); err == nil {
+		t.Skip("running as a user that can delete anything")
+	}
+
+	removed, err := NewBufferSpool(readOnly, 0).RemoveLeftovers()
+	require.NoError(t, err)
+	assert.Equal(t, 0, removed)
+}
+
+func TestBuffer_FailedSpillIsSticky(t *testing.T) {
+	spool := NewBufferSpool(filepath.Join(t.TempDir(), "missing"), 0)
+
+	buffer := newBuffer(0, 2, spool)
+	_, err := buffer.Write([]byte("0123456789"))
+	require.Error(t, err)
+
+	_, err = buffer.Write([]byte("0123456789"))
+	require.Error(t, err)
+	assert.Equal(t, int64(8), spool.Used(), "a retried write must not reserve again")
+
+	require.NoError(t, buffer.Close())
 	assert.Equal(t, int64(0), spool.Used())
 }

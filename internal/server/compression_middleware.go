@@ -207,7 +207,7 @@ func (w *compressingResponseWriter) decideFromHeaders() {
 		return
 	}
 
-	if !w.options.compressibleContentType(contentType) || w.encoding == "" || w.declaredContentLength() >= 0 {
+	if !w.options.compressibleContentType(contentType) || w.encoding == "" || w.guarded() || w.declaredContentLength() >= 0 {
 		w.decide()
 	}
 }
@@ -231,7 +231,7 @@ func (w *compressingResponseWriter) decide() {
 			// cache holding both representations has to key them apart.
 			addVaryOnAcceptEncoding(w.Header())
 
-			if w.encoding != "" && w.bodyAtLeast(w.options.minLength()) {
+			if w.encoding != "" && !w.guarded() && w.bodyAtLeast(w.options.minLength()) {
 				if sniffed != "" {
 					// net/http sniffs the bytes it is handed, which after this point
 					// are compressed ones. Pin what the body actually is.
@@ -258,17 +258,15 @@ func (w *compressingResponseWriter) mayCompress() bool {
 
 	// A byte range describes offsets into the identity representation, which is
 	// not what a compressed body is.
-	if w.Header().Get("Content-Range") != "" {
-		return false
-	}
+	return w.Header().Get("Content-Range") == ""
+}
 
-	// The BREACH guard: a user-specific response is where a secret sits next
-	// to reflected input, so it is not worth the risk of compressing.
-	if w.options.DisableOnAuth && (w.credentialed || w.Header().Get("Set-Cookie") != "") {
-		return false
-	}
-
-	return true
+// guarded is the BREACH guard: a user-specific response is where a secret sits
+// next to reflected input, so it is not worth the risk of compressing. It stays
+// out of mayCompress so the response still carries Vary like any other
+// compressible one.
+func (w *compressingResponseWriter) guarded() bool {
+	return w.options.DisableOnAuth && (w.credentialed || w.Header().Get("Set-Cookie") != "")
 }
 
 func (w *compressingResponseWriter) startCompressing() {
@@ -342,7 +340,10 @@ func (w *compressingResponseWriter) declaredContentLength() int64 {
 }
 
 func (w *compressingResponseWriter) finish() {
-	if w.hijacked {
+	// A handler that wrote nothing leaves the status to whoever is above:
+	// the root error page renders the status a buffer only recorded, and
+	// committing a 200 here would send that page as a 200.
+	if w.hijacked || !w.headerSeen {
 		return
 	}
 

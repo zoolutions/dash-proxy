@@ -182,6 +182,9 @@ func (b *Buffer) createSpill() error {
 	f, err := b.spool.createSpill()
 	if err != nil {
 		slog.Error("Buffer: failed to create spill file", "error", err)
+		// Sticky, like a refused write: a retry would reserve its disk share
+		// again and could land later bytes after a gap.
+		b.err = err
 		return err
 	}
 

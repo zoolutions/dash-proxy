@@ -566,3 +566,29 @@ func TestResponseBufferMiddleware_ErrorDropsContentRange(t *testing.T) {
 	discardRefusedResponseHeaders(header)
 	assert.Empty(t, header.Get("Content-Range"))
 }
+
+// A spill that cannot be read back is the proxy's fault, not the client's:
+// Send says which it was, so the log can.
+func TestBuffer_SendReportsASpillReadFailure(t *testing.T) {
+	buffer := newBuffer(0, 2, NewBufferSpool(t.TempDir(), 0))
+	defer buffer.Close()
+
+	_, err := buffer.Write([]byte("0123456789"))
+	require.NoError(t, err)
+	require.NoError(t, buffer.diskBuffer.Close())
+
+	err = buffer.Send(io.Discard)
+	require.ErrorIs(t, err, ErrBufferSpillRead)
+}
+
+func TestBuffer_SendReportsAClientWriteFailureAsItIs(t *testing.T) {
+	buffer := newBuffer(0, 2, NewBufferSpool(t.TempDir(), 0))
+	defer buffer.Close()
+
+	_, err := buffer.Write([]byte("0123456789"))
+	require.NoError(t, err)
+
+	err = buffer.Send(&failingClientWriter{header: http.Header{}, failAfter: 0})
+	require.Error(t, err)
+	assert.NotErrorIs(t, err, ErrBufferSpillRead)
+}

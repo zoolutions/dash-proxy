@@ -51,6 +51,8 @@ type cachingResponseWriter struct {
 	header        http.Header
 	initialAge    time.Duration
 	policy        cachePolicy
+	// declaredLength is the Content-Length the response promised, or -1.
+	declaredLength int64
 }
 
 func (w *cachingResponseWriter) WriteHeader(statusCode int) {
@@ -129,6 +131,14 @@ func (w *cachingResponseWriter) finish() {
 	// -- and store it.
 	if !w.wroteHeader {
 		w.refuse(cacheRefusalNoResponse)
+		return
+	}
+
+	// Short of what it promised, whatever cut it short -- a hangup the
+	// client write reported, or a spill that failed to read back while every
+	// client write succeeded -- it is not the response.
+	if w.capturing && w.declaredLength >= 0 && int64(len(w.body)) != w.declaredLength {
+		w.refuse(cacheRefusalIncomplete)
 	}
 }
 
@@ -188,6 +198,10 @@ func (w *cachingResponseWriter) decide() {
 	w.capturing = true
 	w.policy = policy
 	w.initialAge = parseAgeHeader(w.Header().Get("Age"))
+	w.declaredLength = -1
+	if declared, err := strconv.ParseInt(w.Header().Get("Content-Length"), 10, 64); err == nil && declared >= 0 {
+		w.declaredLength = declared
+	}
 	w.header = storableHeader(w.Header())
 }
 

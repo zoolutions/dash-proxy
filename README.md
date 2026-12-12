@@ -907,7 +907,7 @@ Things worth knowing:
 * **`kamal_proxy_cache_refusals_total{service,reason}` explains a cold cache.**
   Every response the cache declines to store is counted with the reason —
   `not_public`, `no_lifetime`, `set_cookie`, `vary`, `content_encoding`,
-  `too_large`, `status` and so on. If a service sits at 100% miss, this is the
+  `too_large`, `status`, `incomplete` (the body was cut short) and so on. If a service sits at 100% miss, this is the
   metric that says why. `--debug` adds a log line per refusal naming the flag or
   target change that would fix it.
 * **`kamal_proxy_cache_events_total{service,result}` is the counter.** Exactly

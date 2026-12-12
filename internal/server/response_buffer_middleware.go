@@ -67,7 +67,11 @@ func (h *ResponseBufferMiddleware) ServeHTTP(w http.ResponseWriter, r *http.Requ
 		// away with the headers already out, so there is no error page left
 		// to render, and asking for one would write a second header.
 		if responseWriter.buffer.Err() == nil {
-			slog.Info("Error sending buffered response", "path", r.URL.Path, "error", err)
+			if errors.Is(err, ErrBufferSpillRead) {
+				slog.Error("Error reading back a buffered response", "path", r.URL.Path, "error", err)
+			} else {
+				slog.Info("Client went away during a buffered response", "path", r.URL.Path, "error", err)
+			}
 			return
 		}
 

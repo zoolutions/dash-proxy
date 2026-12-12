@@ -18,7 +18,10 @@ import (
 
 const bufferSpillPrefix = "proxy-buffer-"
 
-var ErrBufferDiskLimitExceeded = errors.New("buffer disk limit exceeded")
+var (
+	ErrBufferDiskLimitExceeded = errors.New("buffer disk limit exceeded")
+	ErrBufferSpillRead         = errors.New("buffer spill read failed")
+)
 
 type BufferSpool struct {
 	dir   string

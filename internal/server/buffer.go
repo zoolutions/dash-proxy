@@ -3,6 +3,7 @@ package server
 import (
 	"bytes"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"os"
@@ -119,10 +120,29 @@ func (b *Buffer) Err() error {
 	return b.err
 }
 
+// Send copies the buffered body to w. A failure to read the body back is
+// wrapped in ErrBufferSpillRead, so it can be told apart from w failing.
 func (b *Buffer) Send(w io.Writer) error {
 	b.setReader()
-	_, err := io.Copy(w, b.reader)
+	reader := &readErrorRecorder{reader: b.reader}
+	_, err := io.Copy(w, reader)
+	if err != nil && reader.err != nil {
+		return fmt.Errorf("%w: %w", ErrBufferSpillRead, err)
+	}
 	return err
+}
+
+type readErrorRecorder struct {
+	reader io.Reader
+	err    error
+}
+
+func (r *readErrorRecorder) Read(p []byte) (int, error) {
+	n, err := r.reader.Read(p)
+	if err != nil && err != io.EOF {
+		r.err = err
+	}
+	return n, err
 }
 
 func (b *Buffer) Close() error {

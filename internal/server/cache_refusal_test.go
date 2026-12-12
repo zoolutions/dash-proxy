@@ -251,3 +251,33 @@ func TestCachingResponseWriter_NothingWrittenIsRefusedNotCommitted(t *testing.T)
 	assert.Empty(t, rec.Header().Get("X-Cache"))
 	assert.Nil(t, w.entry("svc", "key", httptest.NewRequest(http.MethodGet, "/", nil), time.Now()))
 }
+
+// A body shorter than the length the response declared is not the response,
+// whatever cut it short -- a client hangup the writer saw, or a spill file
+// that failed to read back with every client write succeeding.
+func TestCachingResponseWriter_BodyShorterThanDeclaredIsRefused(t *testing.T) {
+	rec := newRecordingResponseWriter()
+	w := &cachingResponseWriter{ResponseWriter: rec, options: CacheOptions{Enabled: true}, cacheStatus: cacheStatusMiss, bodyExpected: true}
+
+	w.Header().Set("Cache-Control", "public, max-age=60")
+	w.Header().Set("Content-Length", "100")
+	_, err := w.Write(make([]byte, 60))
+	require.NoError(t, err)
+	w.finish()
+
+	assert.Nil(t, w.entry("svc", "key", httptest.NewRequest(http.MethodGet, "/", nil), time.Now()))
+	assert.Equal(t, cacheRefusalIncomplete, w.refusal)
+}
+
+func TestCachingResponseWriter_BodyMatchingTheDeclaredLengthIsStored(t *testing.T) {
+	rec := newRecordingResponseWriter()
+	w := &cachingResponseWriter{ResponseWriter: rec, options: CacheOptions{Enabled: true}, cacheStatus: cacheStatusMiss, bodyExpected: true}
+
+	w.Header().Set("Cache-Control", "public, max-age=60")
+	w.Header().Set("Content-Length", "100")
+	_, err := w.Write(make([]byte, 100))
+	require.NoError(t, err)
+	w.finish()
+
+	assert.NotNil(t, w.entry("svc", "key", httptest.NewRequest(http.MethodGet, "/", nil), time.Now()))
+}

@@ -27,6 +27,15 @@ const streamDeadline = 2 * time.Second
 func testStreamingProxy(t *testing.T, options ServiceOptions, targetOptions TargetOptions, handler http.HandlerFunc) string {
 	t.Helper()
 
+	return testStreamingServer(t, options, targetOptions, false, handler).URL
+}
+
+// testStreamingServer is testStreamingProxy with the server itself. With http2
+// set it speaks cleartext HTTP/2 only (TLS would be refused: the service has no
+// certificate), and so does its Client.
+func testStreamingServer(t *testing.T, options ServiceOptions, targetOptions TargetOptions, http2 bool, handler http.HandlerFunc) *httptest.Server {
+	t.Helper()
+
 	router := testRouter(t)
 	if options.Cache.Enabled {
 		router.SetCacheStore(testMemoryStore(t), CacheLeaseOptions{})
@@ -42,10 +51,21 @@ func testStreamingProxy(t *testing.T, options ServiceOptions, targetOptions Targ
 	require.NoError(t, router.DeployService("service1", []string{target}, defaultEmptyReaders,
 		options, targetOptions, defaultDeploymentOptions))
 
-	server := httptest.NewServer(testRoutedHandler(t, router))
+	server := httptest.NewUnstartedServer(testRoutedHandler(t, router))
+	if http2 {
+		server.Config.Protocols = &http.Protocols{}
+		server.Config.Protocols.SetUnencryptedHTTP2(true)
+	}
+	server.Start()
 	t.Cleanup(server.Close)
 
-	return server.URL
+	if http2 {
+		transport := server.Client().Transport.(*http.Transport)
+		transport.Protocols = &http.Protocols{}
+		transport.Protocols.SetUnencryptedHTTP2(true)
+	}
+
+	return server
 }
 
 // bufferedTargetOptions buffers responses the way dash deploys a target by
@@ -205,19 +225,23 @@ func TestStreaming_EarlyHintsReachTheClientAheadOfTheResponse(t *testing.T) {
 		options       ServiceOptions
 		targetOptions TargetOptions
 		accept        string
+		finalStatus   int
+		http2         bool
 	}{
-		{"buffering", defaultServiceOptions, bufferedTargetOptions(0), ""},
-		{"no buffering", defaultServiceOptions, defaultTargetOptions, ""},
-		{"buffering and compression", testCompressionOptions(EncodingGzip), bufferedTargetOptions(0), "gzip"},
-		{"buffering and cache", cachedServiceOptions(), bufferedTargetOptions(0), ""},
-		{"buffering and error interception", interceptOptions, bufferedTargetOptions(0), ""},
+		{"buffering", defaultServiceOptions, bufferedTargetOptions(0), "", http.StatusNonAuthoritativeInfo, false},
+		{"buffering to an HTTP/2 client", defaultServiceOptions, bufferedTargetOptions(0), "", http.StatusNonAuthoritativeInfo, true},
+		{"no buffering", defaultServiceOptions, defaultTargetOptions, "", http.StatusNonAuthoritativeInfo, false},
+		{"buffering and compression", testCompressionOptions(EncodingGzip), bufferedTargetOptions(0), "gzip", http.StatusNonAuthoritativeInfo, false},
+		{"buffering and cache", cachedServiceOptions(), bufferedTargetOptions(0), "", http.StatusNonAuthoritativeInfo, false},
+		{"buffering and error interception, passed", interceptOptions, bufferedTargetOptions(0), "", http.StatusNonAuthoritativeInfo, false},
+		{"buffering and error interception, intercepted", interceptOptions, bufferedTargetOptions(0), "", http.StatusInternalServerError, false},
 	}
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			gate, release := testGate()
 
-			url := testStreamingProxy(t, tc.options, tc.targetOptions, func(w http.ResponseWriter, r *http.Request) {
+			server := testStreamingServer(t, tc.options, tc.targetOptions, tc.http2, func(w http.ResponseWriter, r *http.Request) {
 				w.Header().Set("Link", "</a.css>; rel=preload")
 				w.WriteHeader(http.StatusEarlyHints)
 				// net/http keeps the header map across a 1xx, so the hint would
@@ -229,7 +253,7 @@ func TestStreaming_EarlyHintsReachTheClientAheadOfTheResponse(t *testing.T) {
 				w.Header().Set("Content-Type", "text/plain")
 				w.Header().Set("Cache-Control", "public, max-age=60")
 				// Not a 200: net/http turns a lost status into an implicit 200.
-				w.WriteHeader(http.StatusNonAuthoritativeInfo)
+				w.WriteHeader(tc.finalStatus)
 				_, _ = io.WriteString(w, "ok")
 			})
 			t.Cleanup(release)
@@ -244,7 +268,8 @@ func TestStreaming_EarlyHintsReachTheClientAheadOfTheResponse(t *testing.T) {
 				},
 			}
 
-			req, err := http.NewRequest(http.MethodGet, url+"/page", nil)
+			client := server.Client()
+			req, err := http.NewRequest(http.MethodGet, server.URL+"/page", nil)
 			require.NoError(t, err)
 			req = req.WithContext(httptrace.WithClientTrace(req.Context(), trace))
 			if tc.accept != "" {
@@ -258,7 +283,7 @@ func TestStreaming_EarlyHintsReachTheClientAheadOfTheResponse(t *testing.T) {
 			}
 			done := make(chan result, 1)
 			go func() {
-				resp, err := http.DefaultClient.Do(req)
+				resp, err := client.Do(req)
 				if err != nil {
 					done <- result{err: err}
 					return
@@ -285,14 +310,22 @@ func TestStreaming_EarlyHintsReachTheClientAheadOfTheResponse(t *testing.T) {
 			}
 			require.NoError(t, got.err)
 
-			assert.Equal(t, http.StatusNonAuthoritativeInfo, got.resp.StatusCode)
-			assert.Equal(t, "ok", got.body)
+			assert.Equal(t, tc.finalStatus, got.resp.StatusCode)
 			assert.Empty(t, got.resp.Header.Values("Link"), "the hint leaked into the final response")
+			if tc.http2 {
+				assert.Equal(t, 2, got.resp.ProtoMajor)
+			}
+			if tc.finalStatus == http.StatusInternalServerError {
+				assert.Contains(t, got.body, "Internal Server Error", "the proxy's error page was not rendered")
+				assert.NotContains(t, got.body, "ok")
+				return
+			}
+			assert.Equal(t, "ok", got.body)
 
 			if tc.options.Cache.Enabled {
 				assert.Equal(t, cacheStatusMiss, got.resp.Header.Get("X-Cache"))
 
-				cached, err := http.Get(url + "/page")
+				cached, err := client.Get(server.URL + "/page")
 				require.NoError(t, err)
 				defer cached.Body.Close()
 				cachedBody, err := io.ReadAll(cached.Body)

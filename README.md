@@ -632,14 +632,18 @@ Things worth knowing:
 * **Only a response with a `Content-Length` is buffered.** Anything your app
   sends chunked or without a length -- an event stream, `ActionController::Live`,
   NDJSON, a long poll, a streamed download -- goes to the client as it is
-  written, and `--max-response-body` does not cap it.
+  written, and `--max-response-body` does not cap it. `--request-timeout` still
+  applies to it; only event streams and WebSockets are exempt.
+* **A stream is compressed from its first flush.** With `--compress`, a streamed
+  response whose first flush is under `--compress-min-length` goes out
+  uncompressed in full, as described under Compressing responses below.
 * **An app that compresses in Rack streams too.** `Rack::Deflater` and
   `Rack::Brotli` answer chunked, so their responses bypass the buffer and lose
   slow-client protection. Let the proxy compress instead (`--compress`, below).
 * **Interim responses go out at once.** A `103 Early Hints` from your app reaches
   the client while the response itself is still being buffered, compressed or
-  cached, so the browser can start fetching what it names. Its headers are not
-  repeated on the final response, and it is never cached.
+  cached, so the browser can start fetching what it names. The proxy never
+  carries its headers over to the final response, and never caches it.
 
 ### Compressing responses
 

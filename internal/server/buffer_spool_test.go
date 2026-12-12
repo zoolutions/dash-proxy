@@ -410,3 +410,52 @@ func TestConfigureBufferSpool_MissingDefaultOnlyWarns(t *testing.T) {
 
 	require.NoError(t, ConfigureBufferSpool("", 0))
 }
+
+// The error page renders a short, uncompressed body: the target's framing
+// headers must not survive onto it, or the client reads a truncated page or
+// tries to decode HTML as gzip.
+func TestResponseBufferMiddleware_ErrorDropsTheTargetsFraming(t *testing.T) {
+	tests := []struct {
+		name     string
+		maxBytes int64
+		limit    int64
+		expected int
+	}{
+		{name: "over max-response-body", maxBytes: 8, expected: http.StatusInternalServerError},
+		{name: "over the disk limit", limit: 4, expected: http.StatusInsufficientStorage},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			spool := NewBufferSpool(t.TempDir(), tt.limit)
+			target := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Length", "64")
+				w.Header().Set("Content-Encoding", "gzip")
+				_, _ = io.WriteString(w, strings.Repeat("b", 64))
+			})
+
+			handler, err := WithErrorPageMiddleware(pages.DefaultErrorPages, true,
+				&ResponseBufferMiddleware{maxMemBytes: 2, maxBytes: tt.maxBytes, spool: spool, next: target})
+			require.NoError(t, err)
+
+			rec := httptest.NewRecorder()
+			handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "http://app.example.com/", nil))
+
+			assert.Equal(t, tt.expected, rec.Code)
+			assert.Empty(t, rec.Header().Get("Content-Length"))
+			assert.Empty(t, rec.Header().Get("Content-Encoding"))
+		})
+	}
+}
+
+func TestBuffer_ZeroValueSpillsAndCloses(t *testing.T) {
+	var buffer Buffer
+
+	_, err := buffer.Write([]byte("0123456789"))
+	require.NoError(t, err)
+
+	var out strings.Builder
+	require.NoError(t, buffer.Send(&out))
+	assert.Equal(t, "0123456789", out.String())
+	require.NoError(t, buffer.Close())
+}

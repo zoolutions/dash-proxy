@@ -59,7 +59,7 @@ func newRunCommand() *runCommand {
 	// Spill files for --buffer-requests and --buffer-responses, shared by every
 	// service.
 	runCommand.cmd.Flags().StringVar(&globalConfig.BufferDir, "buffer-dir", getEnvString("BUFFER_DIR", ""), "Directory that buffered request and response bodies spill to once they outgrow --buffer-memory (default the system temp directory). Leftover spill files in it are removed on start")
-	runCommand.cmd.Flags().Int64Var(&globalConfig.BufferDiskLimit, "buffer-disk-limit", int64(getEnvInt("BUFFER_DISK_LIMIT", 0)), "Bytes every spill file in --buffer-dir may hold together (default zero, no limit). Past it, a request body is refused with 413 and a buffered response with 507")
+	runCommand.cmd.Flags().Int64Var(&globalConfig.BufferDiskLimit, "buffer-disk-limit", int64(getEnvInt("BUFFER_DISK_LIMIT", 0)), "Bytes every spill file this proxy process writes to --buffer-dir may hold together (default zero, no limit). Past it, a request body is refused with 413 and a buffered response with 507. Per process: during a --reuse-port handoff the outgoing generation's spills count against its own cap")
 
 	// Listener connection timeouts
 	runCommand.cmd.Flags().DurationVar(&globalConfig.ReadHeaderTimeout, "read-header-timeout", getEnvDuration("READ_HEADER_TIMEOUT", server.DefaultReadHeaderTimeout), "Maximum time a client may take to send request headers (zero to disable)")
@@ -111,7 +111,7 @@ func (c *runCommand) preRun(cmd *cobra.Command, args []string) error {
 	// getEnvInt reads a malformed value as the default, which for a cap is
 	// "no limit": an operator who wrote 2G would believe they had one.
 	if value, ok := findEnv("BUFFER_DISK_LIMIT"); ok && value != "" && !cmd.Flags().Changed("buffer-disk-limit") {
-		if _, err := strconv.ParseInt(value, 10, 64); err != nil {
+		if _, err := strconv.Atoi(value); err != nil {
 			return fmt.Errorf("invalid BUFFER_DISK_LIMIT %q: a byte count is required", value)
 		}
 	}

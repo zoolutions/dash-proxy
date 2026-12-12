@@ -112,8 +112,9 @@ func (b *Buffer) Read(p []byte) (n int, err error) {
 	return b.reader.Read(p)
 }
 
-// Err is why the buffer refused a write -- ErrMaximumSizeExceeded or
-// ErrBufferDiskLimitExceeded -- or nil if it never has.
+// Err is why the buffer stopped accepting writes: ErrMaximumSizeExceeded,
+// ErrBufferDiskLimitExceeded, or the error from creating a spill file. It is
+// nil if the buffer has accepted every write.
 func (b *Buffer) Err() error {
 	return b.err
 }
@@ -127,7 +128,7 @@ func (b *Buffer) Send(w io.Writer) error {
 func (b *Buffer) Close() error {
 	b.closeOnce.Do(func() {
 		b.discardSpill()
-		b.spool.release(b.diskReserved)
+		b.bufferSpool().release(b.diskReserved)
 		b.diskReserved = 0
 	})
 
@@ -146,13 +147,21 @@ func (b *Buffer) reserveDisk(length int64) error {
 		return nil
 	}
 
-	if !b.spool.reserve(toDisk) {
+	if !b.bufferSpool().reserve(toDisk) {
 		b.err = ErrBufferDiskLimitExceeded
 		return b.err
 	}
 
 	b.diskReserved += toDisk
 	return nil
+}
+
+// bufferSpool keeps a zero Buffer usable, as it was before spools existed.
+func (b *Buffer) bufferSpool() *BufferSpool {
+	if b.spool == nil {
+		b.spool = currentBufferSpool()
+	}
+	return b.spool
 }
 
 func (b *Buffer) writeToMemory(p []byte) (int, error) {
@@ -179,7 +188,7 @@ func (b *Buffer) setReader() {
 }
 
 func (b *Buffer) createSpill() error {
-	f, err := b.spool.createSpill()
+	f, err := b.bufferSpool().createSpill()
 	if err != nil {
 		slog.Error("Buffer: failed to create spill file", "error", err)
 		// Sticky, like a refused write: a retry would reserve its disk share

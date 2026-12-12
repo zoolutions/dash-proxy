@@ -636,7 +636,9 @@ the whole proxy on `run`:
 `--buffer-dir` defaults to the system temp directory, which in the container is
 its writable layer; point it at a volume or a tmpfs mount to choose where the
 bytes land. `--buffer-disk-limit` (default `0`, no limit) caps every spill file
-together, across all services. Past it, a request body that needs to spill gets
+together, across all services. The cap is per proxy process: while a
+`--reuse-port` handoff overlaps two generations, each counts its own spills, so
+the directory can briefly hold up to twice the cap. Past it, a request body that needs to spill gets
 a `413` and a buffered response a `507 Insufficient Storage`, instead of the
 host running out of disk. The proxy refuses to start if it cannot write to a
 `--buffer-dir` you named (the default only logs a warning, so a read-only root
@@ -710,7 +712,7 @@ secret byte by byte from the sizes alone. Two flags blunt that:
     dash-proxy deploy service1 --target web-1:3000 --compress zstd,br,gzip \
       --compress-jitter 32 --compress-disable-on-auth
 
-* **`--compress-jitter N` pads every compressed response with 0 to N random
+* **`--compress-jitter N` pads every compressed response with a random 0 to N
   bytes** (default `32`, at most `256`; `0` turns it off). Padding is on by
   default, the same as Thruster's. The bytes go where every decoder skips them: the
   gzip header's comment field, a zstd skippable frame, or a brotli metadata

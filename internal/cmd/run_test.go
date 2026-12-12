@@ -432,7 +432,7 @@ func TestRunCommand_BufferSpoolEnv(t *testing.T) {
 }
 
 func TestRunCommand_BufferDiskLimitPreRun(t *testing.T) {
-	testClearEnv(t, "LOG_FORMAT", "TRACE_CONTEXT", "MIN_TLS", "BUFFER_DIR", "BUFFER_DISK_LIMIT")
+	testClearEnv(t, "LOG_FORMAT", "TRACE_CONTEXT", "MIN_TLS", "ACME_DNS_PROVIDER", "CACHE_STORE", "BUFFER_DIR", "BUFFER_DISK_LIMIT")
 
 	globalConfig = server.Config{}
 
@@ -445,7 +445,7 @@ func TestRunCommand_BufferDiskLimitPreRun(t *testing.T) {
 // A disk cap that silently reads as "no limit" fails open, so a value that
 // does not parse is refused rather than ignored.
 func TestRunCommand_BufferDiskLimitEnvMustParse(t *testing.T) {
-	testClearEnv(t, "LOG_FORMAT", "TRACE_CONTEXT", "MIN_TLS", "BUFFER_DIR", "BUFFER_DISK_LIMIT")
+	testClearEnv(t, "LOG_FORMAT", "TRACE_CONTEXT", "MIN_TLS", "ACME_DNS_PROVIDER", "CACHE_STORE", "BUFFER_DIR", "BUFFER_DISK_LIMIT")
 	t.Setenv("BUFFER_DISK_LIMIT", "2G")
 
 	globalConfig = server.Config{}
@@ -458,7 +458,7 @@ func TestRunCommand_BufferDiskLimitEnvMustParse(t *testing.T) {
 
 // Set but empty, as a compose file's ${LIMIT:-} leaves it, is "not set".
 func TestRunCommand_BufferDiskLimitEnvEmptyIsUnset(t *testing.T) {
-	testClearEnv(t, "LOG_FORMAT", "TRACE_CONTEXT", "MIN_TLS", "BUFFER_DIR", "BUFFER_DISK_LIMIT")
+	testClearEnv(t, "LOG_FORMAT", "TRACE_CONTEXT", "MIN_TLS", "ACME_DNS_PROVIDER", "CACHE_STORE", "BUFFER_DIR", "BUFFER_DISK_LIMIT")
 	t.Setenv("BUFFER_DISK_LIMIT", "")
 
 	globalConfig = server.Config{}

@@ -63,6 +63,11 @@ func (h *ResponseBufferMiddleware) ServeHTTP(w http.ResponseWriter, r *http.Requ
 
 	err := responseWriter.Send()
 	if err != nil {
+		// The error page writes a short, uncompressed body: the target's
+		// framing describes the one that was refused.
+		w.Header().Del("Content-Length")
+		w.Header().Del("Content-Encoding")
+
 		if errors.Is(err, ErrMaximumSizeExceeded) {
 			slog.Info("Response exceeded max response limit", "path", r.URL.Path)
 			SetErrorResponse(w, r, http.StatusInternalServerError, nil)

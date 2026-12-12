@@ -141,6 +141,11 @@ func TestCompressionOptions_Validate(t *testing.T) {
 			expectedError: "compress-jitter cannot exceed",
 		},
 		{
+			name:          "jitter below the disabled marker",
+			options:       CompressionOptions{Encodings: []string{"gzip"}, Jitter: CompressionJitterDisabled - 1},
+			expectedError: "compress-jitter cannot be less than",
+		},
+		{
 			name:          "jitter without compression",
 			options:       CompressionOptions{Jitter: 16},
 			expectedError: "compress-jitter requires compress",

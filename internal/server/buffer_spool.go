@@ -130,8 +130,7 @@ var (
 )
 
 // currentBufferSpool is read per request rather than captured when a target is
-// built, because targets restored from state exist before the spool is
-// configured.
+// built, so no handler can hold on to a spool that has since been replaced.
 func currentBufferSpool() *BufferSpool {
 	if spool := activeBufferSpool.Load(); spool != nil {
 		return spool

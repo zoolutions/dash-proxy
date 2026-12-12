@@ -114,6 +114,12 @@ func (co CompressionOptions) Validate() error {
 		return fmt.Errorf("%w: compress-min-length cannot be negative, got %d", ErrServiceOptionsInvalid, co.MinLength)
 	}
 
+	// Any other negative would read as "off" too, silently: only the marker
+	// --compress-jitter 0 stores is accepted.
+	if co.Jitter < CompressionJitterDisabled {
+		return fmt.Errorf("%w: compress-jitter cannot be less than %d, got %d", ErrServiceOptionsInvalid, CompressionJitterDisabled, co.Jitter)
+	}
+
 	if co.Jitter > MaxCompressionJitter {
 		return fmt.Errorf("%w: compress-jitter cannot exceed %d, got %d", ErrServiceOptionsInvalid, MaxCompressionJitter, co.Jitter)
 	}

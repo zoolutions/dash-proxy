@@ -116,8 +116,18 @@ func TestCompressionPadding_AddsExactlyThePadding(t *testing.T) {
 	for _, padding := range []int{1, 2, 31, 32, MaxCompressionJitter} {
 		assert.Equal(t, encodedLength(EncodingGzip, 0)+padding+1, encodedLength(EncodingGzip, padding))
 		assert.Equal(t, encodedLength(EncodingZstd, 0)+padding+8, encodedLength(EncodingZstd, padding))
-		assert.Greater(t, encodedLength(EncodingBrotli, padding), encodedLength(EncodingBrotli, 0)+padding)
 	}
+
+	// brotli: the padding goes after a Flush, whose own bytes do not depend on
+	// the padding, so every length up to the maximum (one MSKIPBYTES byte) adds
+	// exactly the padding plus the two-byte metadata header.
+	flushed := encodedLength(EncodingBrotli, 1) - 1 - 2
+	assert.Greater(t, flushed, encodedLength(EncodingBrotli, 0)-1)
+	for _, padding := range []int{1, 2, 31, 32, MaxCompressionJitter} {
+		assert.Len(t, brotliMetadataBlock(padding), padding+2)
+		assert.Equal(t, flushed+padding+2, encodedLength(EncodingBrotli, padding))
+	}
+	assert.Len(t, brotliMetadataBlock(MaxCompressionJitter+1), MaxCompressionJitter+1+3)
 }
 
 // The gzip writer is pooled across services, so a comment one service set must

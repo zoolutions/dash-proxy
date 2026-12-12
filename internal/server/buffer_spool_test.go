@@ -459,3 +459,29 @@ func TestBuffer_ZeroValueSpillsAndCloses(t *testing.T) {
 	assert.Equal(t, "0123456789", out.String())
 	require.NoError(t, buffer.Close())
 }
+
+// The cache sits above the target's buffer. A response the buffer refused was
+// never written -- only its status recorded for the error page -- so the cache
+// must neither commit a 200 for it nor store the nothing it saw.
+func TestBufferSpool_LimitStatusSurvivesTheCache(t *testing.T) {
+	spool := NewBufferSpool(t.TempDir(), 4)
+	target := func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "public, max-age=60")
+		w.Header().Set("Content-Type", "text/plain")
+		w.Header().Set("Content-Length", "64")
+		_, _ = io.WriteString(w, strings.Repeat("b", 64))
+	}
+
+	cache, reached := testCacheHandler(t, CacheOptions{Enabled: true}, func(w http.ResponseWriter, r *http.Request) {
+		(&ResponseBufferMiddleware{maxMemBytes: 2, spool: spool, next: http.HandlerFunc(target)}).ServeHTTP(w, r)
+	})
+	handler, err := WithErrorPageMiddleware(pages.DefaultErrorPages, true, cache)
+	require.NoError(t, err)
+
+	for range 2 {
+		rec := getCached(handler, "http://app.example.com/report")
+		assert.Equal(t, http.StatusInsufficientStorage, rec.Code)
+		assert.NotEqual(t, cacheStatusHit, rec.Header().Get("X-Cache"))
+	}
+	assert.Equal(t, int64(2), reached.Load(), "nothing may be stored from a response that was never written")
+}

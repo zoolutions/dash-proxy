@@ -46,6 +46,9 @@ const (
 	cacheRefusalHeadRequest cacheRefusal = "head_request"
 	cacheRefusalTooLarge    cacheRefusal = "too_large"
 	cacheRefusalHijacked    cacheRefusal = "hijacked"
+	// The handler wrote nothing: a buffer or the proxy only recorded an error
+	// status for the error page above to render, so there is no response here.
+	cacheRefusalNoResponse cacheRefusal = "no_response"
 )
 
 // advice is the operator-facing hint that goes with a refusal, naming the lever

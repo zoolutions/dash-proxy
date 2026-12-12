@@ -237,3 +237,17 @@ func TestCacheEntry_RefreshedKeepsLifetimeWhenHeadersNoLongerQualify(t *testing.
 	require.NotNil(t, refreshed)
 	assert.Equal(t, time.Minute, refreshed.FreshFor)
 }
+
+func TestCachingResponseWriter_NothingWrittenIsRefusedNotCommitted(t *testing.T) {
+	released := false
+	rec := newRecordingResponseWriter()
+	w := &cachingResponseWriter{ResponseWriter: rec, options: CacheOptions{Enabled: true}, cacheStatus: cacheStatusMiss, bodyExpected: true, onUnstorable: func() { released = true }}
+
+	w.finish()
+
+	assert.Equal(t, cacheRefusalNoResponse, w.refusal)
+	assert.True(t, released, "followers coalesced behind this request must be let go")
+	assert.Empty(t, rec.events, "nothing may reach the client")
+	assert.Empty(t, rec.Header().Get("X-Cache"))
+	assert.Nil(t, w.entry("svc", "key", httptest.NewRequest(http.MethodGet, "/", nil), time.Now()))
+}

@@ -116,8 +116,12 @@ func (w *cachingResponseWriter) finish() {
 		return
 	}
 
+	// A handler that wrote nothing has no response to store, and the status is
+	// not ours to choose: a buffer or the proxy recorded one for the error page
+	// above to render, and committing a 200 here would send that page as a 200
+	// -- and store it.
 	if !w.wroteHeader {
-		w.WriteHeader(http.StatusOK)
+		w.refuse(cacheRefusalNoResponse)
 	}
 }
 

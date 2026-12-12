@@ -638,8 +638,10 @@ its writable layer; point it at a volume or a tmpfs mount to choose where the
 bytes land. `--buffer-disk-limit` (default `0`, no limit) caps every spill file
 together, across all services. Past it, a request body that needs to spill gets
 a `413` and a buffered response a `507 Insufficient Storage`, instead of the
-host running out of disk. The proxy refuses to start if it cannot write to
-`--buffer-dir`, and removes the spill files a crashed proxy left in it.
+host running out of disk. The proxy refuses to start if it cannot write to a
+`--buffer-dir` you named (the default only logs a warning, so a read-only root
+filesystem still boots), or if `BUFFER_DISK_LIMIT` is not a plain byte count,
+and removes the spill files a crashed proxy left in the directory.
 
 Things worth knowing:
 

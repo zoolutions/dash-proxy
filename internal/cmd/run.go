@@ -110,7 +110,7 @@ func (c *runCommand) preRun(cmd *cobra.Command, args []string) error {
 
 	// getEnvInt reads a malformed value as the default, which for a cap is
 	// "no limit": an operator who wrote 2G would believe they had one.
-	if value, ok := findEnv("BUFFER_DISK_LIMIT"); ok && !cmd.Flags().Changed("buffer-disk-limit") {
+	if value, ok := findEnv("BUFFER_DISK_LIMIT"); ok && value != "" && !cmd.Flags().Changed("buffer-disk-limit") {
 		if _, err := strconv.ParseInt(value, 10, 64); err != nil {
 			return fmt.Errorf("invalid BUFFER_DISK_LIMIT %q: a byte count is required", value)
 		}

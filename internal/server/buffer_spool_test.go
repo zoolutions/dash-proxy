@@ -374,3 +374,24 @@ func TestBuffer_FailedSpillIsSticky(t *testing.T) {
 	require.NoError(t, buffer.Close())
 	assert.Equal(t, int64(0), spool.Used())
 }
+
+// Without --buffer-dir the spool is the system temp directory, which a
+// read-only root filesystem leaves unwritable. A proxy whose services may never
+// spill must still start; only a directory the operator named is required.
+func TestConfigureBufferSpool_UnwritableDefaultOnlyWarns(t *testing.T) {
+	t.Cleanup(func() { activeBufferSpool.Store(nil) })
+
+	dir := t.TempDir()
+	require.NoError(t, os.Chmod(dir, 0o500))
+	t.Cleanup(func() { _ = os.Chmod(dir, 0o700) })
+	t.Setenv("TMPDIR", dir)
+
+	if probe, err := os.CreateTemp(dir, "probe"); err == nil {
+		probe.Close()
+		os.Remove(probe.Name())
+		t.Skip("running as a user that can write anywhere")
+	}
+
+	require.NoError(t, ConfigureBufferSpool("", 0))
+	assert.Equal(t, dir, currentBufferSpool().Dir())
+}

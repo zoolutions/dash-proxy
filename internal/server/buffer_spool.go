@@ -46,18 +46,24 @@ func ConfigureBufferSpool(dir string, limit int64) error {
 	}
 
 	spool := NewBufferSpool(dir, limit)
-	if err := os.MkdirAll(spool.dir, 0o700); err != nil {
+	if err := os.MkdirAll(spool.dir, 0o700); err != nil && dir != "" {
 		return fmt.Errorf("unable to create buffer directory %s: %w", spool.dir, err)
 	}
 
 	// Caught here rather than on the first large body: a fresh volume is
-	// often owned by root, and the proxy does not run as root.
-	probe, err := spool.createSpill()
-	if err != nil {
-		return fmt.Errorf("buffer directory %s is not writable: %w", spool.dir, err)
+	// often owned by root, and the proxy does not run as root. Only a
+	// directory the operator named is required to work, though: the default
+	// is the system temp directory, which a read-only root filesystem leaves
+	// unwritable on a proxy whose services may never spill.
+	if probe, err := spool.createSpill(); err != nil {
+		if dir != "" {
+			return fmt.Errorf("buffer directory %s is not writable: %w", spool.dir, err)
+		}
+		slog.Warn("Buffer directory is not writable; bodies past --buffer-memory will fail to spill", "dir", spool.dir, "error", err)
+	} else {
+		probe.Close()
+		os.Remove(probe.Name())
 	}
-	probe.Close()
-	os.Remove(probe.Name())
 
 	removed, err := spool.RemoveLeftovers()
 	if err != nil {

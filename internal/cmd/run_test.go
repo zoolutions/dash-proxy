@@ -455,3 +455,17 @@ func TestRunCommand_BufferDiskLimitEnvMustParse(t *testing.T) {
 
 	require.ErrorContains(t, runCommand.preRun(runCommand.cmd, nil), "BUFFER_DISK_LIMIT")
 }
+
+// Set but empty, as a compose file's ${LIMIT:-} leaves it, is "not set".
+func TestRunCommand_BufferDiskLimitEnvEmptyIsUnset(t *testing.T) {
+	testClearEnv(t, "LOG_FORMAT", "TRACE_CONTEXT", "MIN_TLS", "BUFFER_DIR", "BUFFER_DISK_LIMIT")
+	t.Setenv("BUFFER_DISK_LIMIT", "")
+
+	globalConfig = server.Config{}
+
+	runCommand := newRunCommand()
+	require.NoError(t, runCommand.cmd.Flags().Parse(nil))
+
+	require.NoError(t, runCommand.preRun(runCommand.cmd, nil))
+	assert.Equal(t, int64(0), globalConfig.BufferDiskLimit)
+}

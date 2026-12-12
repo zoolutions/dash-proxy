@@ -128,6 +128,29 @@ func TestCompressionOptions_Validate(t *testing.T) {
 			expectedError: "compress-content-type requires compress",
 		},
 		{
+			name:    "jitter and the auth guard",
+			options: CompressionOptions{Encodings: []string{"gzip"}, Jitter: MaxCompressionJitter, DisableOnAuth: true},
+		},
+		{
+			name:    "jitter switched off",
+			options: CompressionOptions{Encodings: []string{"gzip"}, Jitter: CompressionJitterDisabled},
+		},
+		{
+			name:          "jitter over the maximum",
+			options:       CompressionOptions{Encodings: []string{"gzip"}, Jitter: MaxCompressionJitter + 1},
+			expectedError: "compress-jitter cannot exceed",
+		},
+		{
+			name:          "jitter without compression",
+			options:       CompressionOptions{Jitter: 16},
+			expectedError: "compress-jitter requires compress",
+		},
+		{
+			name:          "auth guard without compression",
+			options:       CompressionOptions{DisableOnAuth: true},
+			expectedError: "compress-disable-on-auth requires compress",
+		},
+		{
 			name:          "malformed content type",
 			options:       CompressionOptions{Encodings: []string{"gzip"}, ContentTypes: []string{"texthtml"}},
 			expectedError: "texthtml",

@@ -22,6 +22,7 @@ type deployCommand struct {
 	responseHeaderRules server.HeaderRuleFlags
 	redirects           []string
 	rewrites            []string
+	compressJitter      int
 }
 
 func newDeployCommand() *deployCommand {
@@ -125,6 +126,8 @@ func newDeployCommand() *deployCommand {
 	deployCommand.cmd.Flags().StringSliceVar(&deployCommand.args.ServiceOptions.Compression.Encodings, "compress", nil, "Content encoding(s) to offer clients that accept them, most preferred first, as gzip, br and/or zstd (e.g. zstd,br,gzip; default empty, no compression). Responses the target already encoded, event streams, and media types that do not shrink are passed through")
 	deployCommand.cmd.Flags().Int64Var(&deployCommand.args.ServiceOptions.Compression.MinLength, "compress-min-length", 0, fmt.Sprintf("Skip --compress for responses smaller than this many bytes (default %d; set 1 to compress everything)", server.DefaultCompressionMinLength))
 	deployCommand.cmd.Flags().StringSliceVar(&deployCommand.args.ServiceOptions.Compression.ContentTypes, "compress-content-type", nil, "Replace the built-in list of compressible media types for --compress, as exact types or type wildcards (e.g. text/*,application/json)")
+	deployCommand.cmd.Flags().IntVar(&deployCommand.compressJitter, "compress-jitter", server.DefaultCompressionJitter, fmt.Sprintf("Pad each --compress response with 0 to this many random bytes, so its length stops giving its content away (BREACH); 0 disables, at most %d. Padding goes in the gzip comment, a zstd skippable frame or a brotli metadata block, which every decoder skips", server.MaxCompressionJitter))
+	deployCommand.cmd.Flags().BoolVar(&deployCommand.args.ServiceOptions.Compression.DisableOnAuth, "compress-disable-on-auth", false, "Leave a response uncompressed when the request carries Cookie, Authorization or X-Csrf-Token, or the response sets a cookie: the responses where a secret can sit next to reflected input (BREACH)")
 
 	deployCommand.cmd.Flags().BoolVar(&deployCommand.args.ServiceOptions.Cache.Enabled, "cache", false, "Store responses this service's target marks 'public' with an s-maxage or max-age, and answer later requests from them. Nothing is stored without that explicit marking, and a response carrying Set-Cookie is refused unless --cache-allow-set-cookie. Where the entries live is set on the proxy with --cache-store")
 	deployCommand.cmd.Flags().Int64Var(&deployCommand.args.ServiceOptions.Cache.MaxBodySize, "cache-max-body", 0, fmt.Sprintf("Largest response body --cache will store, in bytes (default %d). Bigger responses still reach the client, they are just not kept", server.DefaultCacheMaxBodySize))
@@ -167,6 +170,19 @@ func (c *deployCommand) preRun(cmd *cobra.Command, args []string) error {
 
 	if cmd.Flags().Changed("max-response-body") && !cmd.Flags().Changed("buffer-responses") {
 		return fmt.Errorf("max-response-body can only be set when response buffering is enabled")
+	}
+
+	// Copied only when given, so that a deploy without --compress stays valid
+	// and an untouched default is stored as zero ("the default").
+	if cmd.Flags().Changed("compress-jitter") {
+		switch {
+		case c.compressJitter < 0:
+			return fmt.Errorf("%w: compress-jitter cannot be negative, got %d", server.ErrServiceOptionsInvalid, c.compressJitter)
+		case c.compressJitter == 0:
+			c.args.ServiceOptions.Compression.Jitter = server.CompressionJitterDisabled
+		default:
+			c.args.ServiceOptions.Compression.Jitter = c.compressJitter
+		}
 	}
 
 	if !cmd.Flags().Changed("forward-headers") {

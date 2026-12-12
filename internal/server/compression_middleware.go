@@ -77,6 +77,7 @@ func (h *CompressionMiddleware) ServeHTTP(w http.ResponseWriter, r *http.Request
 		options:        h.options,
 		encoding:       h.options.negotiate(r.Header.Get("Accept-Encoding")),
 		bodyExpected:   r.Method != http.MethodHead,
+		credentialed:   h.options.DisableOnAuth && requestCarriesCredentials(r),
 		statusCode:     http.StatusOK,
 	}
 	defer writer.finish()
@@ -96,6 +97,7 @@ type compressingResponseWriter struct {
 	options      CompressionOptions
 	encoding     string
 	bodyExpected bool
+	credentialed bool
 
 	statusCode  int
 	headerSeen  bool
@@ -105,6 +107,7 @@ type compressingResponseWriter struct {
 	hijacked    bool
 
 	encoder responseEncoder
+	padding int
 	buffer  []byte
 	err     error
 }
@@ -255,12 +258,24 @@ func (w *compressingResponseWriter) mayCompress() bool {
 
 	// A byte range describes offsets into the identity representation, which is
 	// not what a compressed body is.
-	return w.Header().Get("Content-Range") == ""
+	if w.Header().Get("Content-Range") != "" {
+		return false
+	}
+
+	// The BREACH guard: a user-specific response is where a secret sits next
+	// to reflected input, so it is not worth the risk of compressing.
+	if w.options.DisableOnAuth && (w.credentialed || w.Header().Get("Set-Cookie") != "") {
+		return false
+	}
+
+	return true
 }
 
 func (w *compressingResponseWriter) startCompressing() {
 	w.compressing = true
 	w.encoder = acquireEncoder(w.encoding, w.ResponseWriter)
+	w.padding = jitterLength(w.options.jitter())
+	startPadding(w.encoding, w.encoder, w.padding)
 
 	header := w.Header()
 	header.Set("Content-Encoding", w.encoding)
@@ -334,7 +349,7 @@ func (w *compressingResponseWriter) finish() {
 	w.decide()
 
 	if w.compressing {
-		if err := w.encoder.Close(); err != nil && w.err == nil {
+		if err := closePadded(w.encoding, w.encoder, w.ResponseWriter, w.padding); err != nil && w.err == nil {
 			w.err = err
 		}
 		releaseEncoder(w.encoding, w.encoder)

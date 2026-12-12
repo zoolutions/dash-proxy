@@ -55,6 +55,11 @@ func newRunCommand() *runCommand {
 	runCommand.cmd.Flags().DurationVar(&globalConfig.CacheLeaseWait, "cache-lease-wait", getEnvDuration("CACHE_LEASE_WAIT", 0), fmt.Sprintf("How long a request waits for another proxy's in-flight fetch before going to the target itself (default %s; negative to never wait, which still coalesces background refreshes). Set it below your origin's usual response time", server.DefaultCacheLeaseWait))
 	runCommand.cmd.Flags().Int64Var(&globalConfig.CacheMemorySize, "cache-memory-size", int64(getEnvInt("CACHE_MEMORY_SIZE", 0)), fmt.Sprintf("Bytes a local --cache-store may hold before evicting least recently used entries -- the memory store, or the directory of a file:// store (default %d)", server.DefaultCacheMemorySize))
 
+	// Spill files for --buffer-requests and --buffer-responses, shared by every
+	// service.
+	runCommand.cmd.Flags().StringVar(&globalConfig.BufferDir, "buffer-dir", getEnvString("BUFFER_DIR", ""), "Directory that buffered request and response bodies spill to once they outgrow --buffer-memory (default the system temp directory). Leftover spill files in it are removed on start")
+	runCommand.cmd.Flags().Int64Var(&globalConfig.BufferDiskLimit, "buffer-disk-limit", int64(getEnvInt("BUFFER_DISK_LIMIT", 0)), "Bytes every spill file in --buffer-dir may hold together (default zero, no limit). Past it, a request body is refused with 413 and a buffered response with 507")
+
 	// Listener connection timeouts
 	runCommand.cmd.Flags().DurationVar(&globalConfig.ReadHeaderTimeout, "read-header-timeout", getEnvDuration("READ_HEADER_TIMEOUT", server.DefaultReadHeaderTimeout), "Maximum time a client may take to send request headers (zero to disable)")
 	runCommand.cmd.Flags().DurationVar(&globalConfig.ReadTimeout, "read-timeout", getEnvDuration("READ_TIMEOUT", server.DefaultReadTimeout), "Maximum time to read an entire request, including the body (zero to disable; non-zero truncates slow uploads)")
@@ -102,6 +107,10 @@ func (c *runCommand) preRun(cmd *cobra.Command, args []string) error {
 	globalConfig.ACMEDNSProvider = selection.Default
 	globalConfig.ACMEDNSProviderZones = selection.Zones
 
+	if globalConfig.BufferDiskLimit < 0 {
+		return fmt.Errorf("invalid --buffer-disk-limit: cannot be negative, got %d", globalConfig.BufferDiskLimit)
+	}
+
 	return server.ParseCacheStoreURL(globalConfig.CacheStore)
 }
 
@@ -117,6 +126,12 @@ func (c *runCommand) run(cmd *cobra.Command, args []string) error {
 	// Before the router reads it: a volume copied from a pre-rename proxy holds
 	// the routing table under the old file name.
 	if err := globalConfig.AdoptLegacyState(); err != nil {
+		return err
+	}
+
+	// Before any target exists, so no body ever spills outside the configured
+	// directory or past its limit.
+	if err := server.ConfigureBufferSpool(globalConfig.BufferDir, globalConfig.BufferDiskLimit); err != nil {
 		return err
 	}
 

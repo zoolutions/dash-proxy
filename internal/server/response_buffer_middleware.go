@@ -38,6 +38,7 @@ func recordResponseFraming(res *http.Response) {
 type ResponseBufferMiddleware struct {
 	maxMemBytes int64
 	maxBytes    int64
+	spool       *BufferSpool
 	next        http.Handler
 }
 
@@ -50,7 +51,7 @@ func WithResponseBufferMiddleware(maxMemBytes, maxBytes int64, next http.Handler
 }
 
 func (h *ResponseBufferMiddleware) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	responseBuffer := NewBufferedWriteCloser(h.maxBytes, h.maxMemBytes)
+	responseBuffer := newBuffer(h.maxBytes, h.maxMemBytes, h.bufferSpool())
 	responseWriter := &bufferedResponseWriter{ResponseWriter: w, statusCode: http.StatusOK, buffer: responseBuffer}
 	defer responseBuffer.Close()
 
@@ -65,12 +66,22 @@ func (h *ResponseBufferMiddleware) ServeHTTP(w http.ResponseWriter, r *http.Requ
 		if errors.Is(err, ErrMaximumSizeExceeded) {
 			slog.Info("Response exceeded max response limit", "path", r.URL.Path)
 			SetErrorResponse(w, r, http.StatusInternalServerError, nil)
+		} else if errors.Is(err, ErrBufferDiskLimitExceeded) {
+			slog.Warn("Response exceeds the buffer disk limit", "path", r.URL.Path)
+			SetErrorResponse(w, r, http.StatusInsufficientStorage, nil)
 		} else {
 			slog.Error("Error sending response", "path", r.URL.Path, "error", err)
 			SetErrorResponse(w, r, http.StatusInternalServerError, nil)
 		}
 		return
 	}
+}
+
+func (h *ResponseBufferMiddleware) bufferSpool() *BufferSpool {
+	if h.spool != nil {
+		return h.spool
+	}
+	return currentBufferSpool()
 }
 
 type bufferedResponseWriter struct {
@@ -84,8 +95,8 @@ type bufferedResponseWriter struct {
 }
 
 func (w *bufferedResponseWriter) Send() error {
-	if w.buffer.Overflowed() {
-		return ErrMaximumSizeExceeded
+	if err := w.buffer.Err(); err != nil {
+		return err
 	}
 
 	if w.hijacked || w.bypass {
@@ -146,11 +157,10 @@ func (w *bufferedResponseWriter) Write(data []byte) (int, error) {
 	}
 
 	n, err := w.buffer.Write(data)
-	if errors.Is(err, ErrMaximumSizeExceeded) {
+	if errors.Is(err, ErrMaximumSizeExceeded) || errors.Is(err, ErrBufferDiskLimitExceeded) {
 		// Returning an error here will cause the ReverseProxy to panic. If the
-		// error is that we're exceeding the limit, just pretend it was all
-		// fine. We'll handle the overflow condition when we send the buffer to
-		// the client.
+		// error is that we're exceeding a limit, just pretend it was all fine.
+		// We'll handle the condition when we send the buffer to the client.
 		return len(data), nil
 	}
 

@@ -63,6 +63,16 @@ type CompressionOptions struct {
 	// ContentTypes replaces the built-in list of compressible media types.
 	// Entries may be exact ("application/json") or a type wildcard ("text/*").
 	ContentTypes []string `json:"content_types,omitempty"`
+	// Jitter is the most padding, in bytes, added to each compressed response
+	// so its length stops tracking its content (BREACH). Every response draws
+	// a fresh length between zero and this. Zero means DefaultCompressionJitter,
+	// so services deployed before padding existed get it too;
+	// CompressionJitterDisabled switches it off.
+	Jitter int `json:"jitter,omitempty"`
+	// DisableOnAuth leaves a response uncompressed when the request carries a
+	// credential (Cookie, Authorization, X-Csrf-Token) or the response sets a
+	// cookie: the responses where a secret sits next to reflected input.
+	DisableOnAuth bool `json:"disable_on_auth,omitempty"`
 }
 
 func (co CompressionOptions) Enabled() bool {
@@ -84,6 +94,12 @@ func (co CompressionOptions) Validate() error {
 		if len(co.ContentTypes) > 0 {
 			return fmt.Errorf("%w: compress-content-type requires compress", ErrServiceOptionsInvalid)
 		}
+		if co.Jitter != 0 {
+			return fmt.Errorf("%w: compress-jitter requires compress", ErrServiceOptionsInvalid)
+		}
+		if co.DisableOnAuth {
+			return fmt.Errorf("%w: compress-disable-on-auth requires compress", ErrServiceOptionsInvalid)
+		}
 		return nil
 	}
 
@@ -98,6 +114,10 @@ func (co CompressionOptions) Validate() error {
 		return fmt.Errorf("%w: compress-min-length cannot be negative, got %d", ErrServiceOptionsInvalid, co.MinLength)
 	}
 
+	if co.Jitter > MaxCompressionJitter {
+		return fmt.Errorf("%w: compress-jitter cannot exceed %d, got %d", ErrServiceOptionsInvalid, MaxCompressionJitter, co.Jitter)
+	}
+
 	for _, contentType := range co.ContentTypes {
 		if !validContentTypePattern(contentType) {
 			return fmt.Errorf("%w: compress-content-type must be a media type such as text/html or text/*, got %q",
@@ -109,6 +129,17 @@ func (co CompressionOptions) Validate() error {
 }
 
 // Private
+
+func (co CompressionOptions) jitter() int {
+	switch {
+	case co.Jitter == 0:
+		return DefaultCompressionJitter
+	case co.Jitter < 0:
+		return 0
+	default:
+		return co.Jitter
+	}
+}
 
 func (co CompressionOptions) minLength() int64 {
 	if co.MinLength <= 0 {

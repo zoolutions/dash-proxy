@@ -628,6 +628,19 @@ Bodies past `--buffer-memory` spill to a temporary file. A request over
 `--max-request-body` gets a `413`, and a buffered response over
 `--max-response-body` a `500`.
 
+Where those files go, and how much they may hold between them, is set once for
+the whole proxy on `run`:
+
+    dash-proxy run --buffer-dir /var/spool/dash-proxy --buffer-disk-limit 2147483648
+
+`--buffer-dir` defaults to the system temp directory, which in the container is
+its writable layer; point it at a volume or a tmpfs mount to choose where the
+bytes land. `--buffer-disk-limit` (default `0`, no limit) caps every spill file
+together, across all services. Past it, a request body that needs to spill gets
+a `413` and a buffered response a `507 Insufficient Storage`, instead of the
+host running out of disk. Spill files a crashed proxy left in `--buffer-dir`
+are removed when it starts.
+
 Things worth knowing:
 
 * **Only a response with a `Content-Length` is buffered.** An event stream, and
@@ -685,6 +698,27 @@ Things worth knowing:
 * **The built-in error pages are not compressed.** They are rendered above the
   router, outside any one service's settings. Pages you supply with
   `--error-pages` are compressed like anything else.
+
+#### BREACH: padding and the auth guard
+
+Compression makes a response's length depend on its content, which lets an
+attacker who can reflect input next to a secret (a CSRF token, say) recover the
+secret byte by byte from the sizes alone. Two flags blunt that:
+
+    dash-proxy deploy service1 --target web-1:3000 --compress zstd,br,gzip \
+      --compress-jitter 32 --compress-disable-on-auth
+
+* **`--compress-jitter N` pads every compressed response with 0 to N random
+  bytes** (default `32`, at most `256`; `0` turns it off). Padding is on by
+  default, the same as Thruster's. The bytes go where every decoder skips them: the
+  gzip header's comment field, a zstd skippable frame, or a brotli metadata
+  block. The body your client decodes is unchanged.
+* **`--compress-disable-on-auth` leaves user-specific responses uncompressed**
+  (default off): any request carrying `Cookie`, `Authorization` or
+  `X-Csrf-Token`, and any response that sets a cookie. It costs bandwidth on
+  signed-in pages, so turn it on where those pages reflect input.
+* **The response cache stores what your app produced**, not the padded body,
+  so padding never splits or bloats a cache entry.
 
 ### Caching responses
 

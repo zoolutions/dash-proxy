@@ -617,8 +617,9 @@ Things worth knowing:
 ### Buffering requests and responses
 
 With `--buffer-requests` the proxy reads a whole request body before it opens a
-connection to your app, and with `--buffer-responses` it reads a whole response
-before it starts sending it, so a slow client never holds an app worker:
+connection to your app. With `--buffer-responses` it reads a whole response that
+declares a `Content-Length` before it starts sending it, so a slow client cannot
+hold an app worker on that response:
 
     dash-proxy deploy service1 --target web-1:3000 --buffer-responses \
       --buffer-memory 1048576 --max-response-body 104857600

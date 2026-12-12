@@ -618,8 +618,8 @@ Things worth knowing:
 
 With `--buffer-requests` the proxy reads a whole request body before it opens a
 connection to your app. With `--buffer-responses` it reads a whole response that
-declares a `Content-Length` before it starts sending it, so a slow client cannot
-hold an app worker on that response:
+declares a `Content-Length`, other than an event stream, before it starts
+sending it, so a slow client cannot hold an app worker on that response:
 
     dash-proxy deploy service1 --target web-1:3000 --buffer-responses \
       --buffer-memory 1048576 --max-response-body 104857600
@@ -630,8 +630,8 @@ Bodies past `--buffer-memory` spill to a temporary file. A request over
 
 Things worth knowing:
 
-* **Only a response with a `Content-Length` is buffered.** Anything your app
-  sends chunked or without a length -- an event stream, `ActionController::Live`,
+* **Only a response with a `Content-Length` is buffered.** An event stream, and
+  anything your app sends chunked or without a length -- `ActionController::Live`,
   NDJSON, a long poll, a streamed download -- goes to the client as it is
   written, and `--max-response-body` does not cap it. `--request-timeout` still
   applies to it; only event streams and WebSockets are exempt.

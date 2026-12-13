@@ -75,11 +75,26 @@ func TestTaktRunsJobsInTheDevcontainerFromTheRoot(t *testing.T) {
 
 	// A job starts in the caller's subdirectory; cd "$(git …)" is cd "" when
 	// git fails, so the root is named first and the cd fails loudly.
-	runs := regexp.MustCompile(`(?m)^    run: (.*)$`).FindAllStringSubmatch(takt, -1)
-	require.Len(t, runs, 3, "takt.yml names test, lint and verify")
-	for _, run := range runs {
-		assert.True(t, strings.HasPrefix(run[1], `root=$(git rev-parse --show-toplevel) && cd "$root" && `), "job %q must cd to the repository root first", run[1])
+	const root = `root=$(git rev-parse --show-toplevel) && cd "$root" && `
+	jobs := map[string]string{}
+	for _, m := range regexp.MustCompile(`(?m)^  (\w+):\n    run: (.*)$`).FindAllStringSubmatch(takt, -1) {
+		jobs[m[1]] = m[2]
 	}
+	require.ElementsMatch(t, []string{"test", "lint", "verify"}, keys(jobs))
+	for name, run := range jobs {
+		assert.True(t, strings.HasPrefix(run, root), "job %s must cd to the repository root first", name)
+	}
+	assert.Equal(t, root+"make test", jobs["test"])
+	assert.Equal(t, root+"make lint", jobs["lint"])
+	assert.True(t, strings.HasSuffix(jobs["verify"], " && make build && make test && make lint"), "verify runs AGENTS.md Verify in order")
+}
+
+func keys(m map[string]string) []string {
+	out := make([]string, 0, len(m))
+	for k := range m {
+		out = append(out, k)
+	}
+	return out
 }
 
 // A bare `test -z "$(gofmt -l …)"` fails with an empty log.

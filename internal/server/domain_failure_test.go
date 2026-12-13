@@ -251,6 +251,13 @@ func TestFailedDomainsFromError(t *testing.T) {
 	}
 }
 
+// testRetryAt is an advertised retry time inside maxRateLimitHold, and
+// testRetryText the way Boulder writes it in a problem's detail.
+var (
+	testRetryAt   = time.Now().UTC().Add(2 * time.Hour).Truncate(time.Second)
+	testRetryText = "retry after " + testRetryAt.Format("2006-01-02 15:04:05") + " UTC"
+)
+
 // rateLimitedProblem builds the error an ACME server returns when it rejects
 // new-order with urn:ietf:params:acme:error:rateLimited.
 func rateLimitedProblem(detail string) *acme.ProblemDetails {
@@ -375,6 +382,12 @@ func TestParseRateLimited(t *testing.T) {
 			ok:          true,
 			identifiers: []string{"example.com"},
 			retryAfter:  boulderUTC,
+		},
+		{
+			name:        "a detail stamp no layout reads leaves no retry time",
+			err:         rateLimitedProblem(`too many new orders, retry after 2026-13-45 99:99:99 UTC: see docs`),
+			ok:          true,
+			identifiers: nil,
 		},
 		{
 			name:        "malformed Retry-After header and no detail time leave no retry time",

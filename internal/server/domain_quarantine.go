@@ -38,6 +38,11 @@ func (k quarantineKind) String() string {
 	}
 }
 
+// maxRateLimitHold bounds a rate-limit hold. Let's Encrypt's longest window
+// is a week; an advertised retry beyond it is a misbehaving server or
+// middlebox, and honoring it would take the domain off the air for good.
+const maxRateLimitHold = 7 * 24 * time.Hour
+
 var (
 	acmeBackoffLadder      = []time.Duration{15 * time.Minute, time.Hour, 4 * time.Hour, 24 * time.Hour}
 	preflightBackoffLadder = []time.Duration{5 * time.Minute, 15 * time.Minute, time.Hour, 4 * time.Hour, 24 * time.Hour}
@@ -107,6 +112,9 @@ func (q *domainQuarantine) RecordRateLimited(domain string, retryAfter time.Time
 		return backoff
 	}
 
+	if limit := now.Add(maxRateLimitHold); until.After(limit) {
+		until = limit
+	}
 	entry.Until = until
 	return until.Sub(now)
 }

@@ -415,6 +415,39 @@ func TestBatchGuard_ChallengeStageFailureAttribution(t *testing.T) {
 	}
 }
 
+// A one-member order is the whole order whatever names it: the trigger just
+// passed its own probe, so only the probe can call it a culprit. lego's
+// finalize stage stamps one error on every authorization, and a challenge-
+// stage line for the sole member is indistinguishable from a shared cause.
+func TestBatchGuard_OneMemberOrderIsNotAttributedByText(t *testing.T) {
+	tests := []struct {
+		name    string
+		failure error
+	}{
+		{name: "challenge-stage line", failure: challengeStageError{"app.example.com": errors.New("acme: error: 403 :: unauthorized")}},
+		{name: "finalize-stage line", failure: errors.New("error: one or more domains had a problem:\napp.example.com: acme: error: 403")},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			obtainer := &fakeObtainer{respond: func(request certificate.ObtainRequest) (*certificate.Resource, error) {
+				require.Equal(t, []string{"app.example.com"}, request.Domains)
+				return nil, tt.failure
+			}}
+			manager, quarantine := testGuardedManager(t, obtainer)
+			manager.SetIssuanceGuard(func(domain string) error { return nil }, quarantine, nil)
+
+			require.NoError(t, manager.RegisterDomain("app.example.com", "service1"))
+
+			_, err := manager.provisionCertificate(context.Background(), "app.example.com")
+			require.Error(t, err)
+
+			assert.Equal(t, 0, quarantine.Len())
+			assert.Contains(t, pendingDomainsOf(manager), "app.example.com")
+		})
+	}
+}
+
 func TestBatchGuard_UnattributableFailureRestoresEverythingUnquarantined(t *testing.T) {
 	obtainer := &fakeObtainer{respond: func(request certificate.ObtainRequest) (*certificate.Resource, error) {
 		return nil, errors.New("acme: internal error")
@@ -439,7 +472,7 @@ func TestBatchGuard_UnattributableFailureRestoresEverythingUnquarantined(t *test
 func TestBatchGuard_RateLimitedIdentifierIsHeldAndSurvivorsRestored(t *testing.T) {
 	obtainer := &fakeObtainer{respond: func(request certificate.ObtainRequest) (*certificate.Resource, error) {
 		return nil, rateLimitedProblem(`too many failed authorizations (5) for "limited.example.com", ` +
-			`retry after 2100-01-01 00:00:00 UTC: see docs`)
+			testRetryText + `: see docs`)
 	}}
 	manager, quarantine := testGuardedManager(t, obtainer)
 	// The probe passes everyone — attribution must come from the error alone.
@@ -454,7 +487,7 @@ func TestBatchGuard_RateLimitedIdentifierIsHeldAndSurvivorsRestored(t *testing.T
 	assert.True(t, quarantine.IsQuarantined("limited.example.com"))
 	assert.False(t, quarantine.IsQuarantined("app.example.com"))
 	snapshot := quarantine.Snapshot()
-	expectedHold := time.Date(2100, 1, 1, 0, 1, 0, 0, time.UTC)
+	expectedHold := testRetryAt.Add(rateLimitHoldMargin)
 	assert.True(t, snapshot["limited.example.com"].Until.Equal(expectedHold),
 		"hold must honor the advertised retry time, got %v", snapshot["limited.example.com"].Until)
 
@@ -467,7 +500,7 @@ func TestBatchGuard_RateLimitedIdentifierIsHeldAndSurvivorsRestored(t *testing.T
 
 func TestBatchGuard_UnnamedRateLimitWithRetryTimeHoldsWholeBatch(t *testing.T) {
 	obtainer := &fakeObtainer{respond: func(request certificate.ObtainRequest) (*certificate.Resource, error) {
-		return nil, rateLimitedProblem(`too many new orders recently, retry after 2100-01-01 00:00:00 UTC: see docs`)
+		return nil, rateLimitedProblem(`too many new orders recently, ` + testRetryText + `: see docs`)
 	}}
 	manager, quarantine := testGuardedManager(t, obtainer)
 	manager.SetIssuanceGuard(func(domain string) error { return nil }, quarantine, nil)
@@ -486,7 +519,7 @@ func TestBatchGuard_UnnamedRateLimitWithRetryTimeHoldsWholeBatch(t *testing.T) {
 
 func TestBatchGuard_UnnamedRateLimitHoldsDeferredPartitionMembersToo(t *testing.T) {
 	obtainer := &fakeObtainer{respond: func(request certificate.ObtainRequest) (*certificate.Resource, error) {
-		return nil, rateLimitedProblem(`too many new orders recently, retry after 2100-01-01 00:00:00 UTC: see docs`)
+		return nil, rateLimitedProblem(`too many new orders recently, ` + testRetryText + `: see docs`)
 	}}
 	manager, quarantine := testGuardedManager(t, obtainer)
 	manager.SetIssuanceGuard(func(domain string) error { return nil }, quarantine, nil)

@@ -95,6 +95,19 @@ func TestDomainQuarantine_RecordRateLimitedFallsBackToLadder(t *testing.T) {
 	assert.Equal(t, time.Hour, q.RecordRateLimited("limited.example.com", start.Add(-time.Hour)))
 }
 
+func TestDomainQuarantine_RecordRateLimitedCapsTheHold(t *testing.T) {
+	start := time.Now()
+	q, current := testQuarantineAt(start)
+
+	// A misbehaving server or middlebox advertising decades away must not
+	// take the domain off the air for good.
+	backoff := q.RecordRateLimited("limited.example.com", start.Add(136*365*24*time.Hour))
+	assert.Equal(t, maxRateLimitHold, backoff)
+
+	*current = start.Add(maxRateLimitHold + time.Second)
+	assert.False(t, q.IsQuarantined("limited.example.com"))
+}
+
 func TestDomainQuarantine_Filter(t *testing.T) {
 	q, _ := testQuarantineAt(time.Now())
 

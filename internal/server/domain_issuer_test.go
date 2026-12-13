@@ -224,7 +224,7 @@ func TestDomainIssuer_Issue_RateLimitedIdentifierIsPeeledAndSurvivorsResubmitted
 	obtainer.respond = func(request certificate.ObtainRequest) (*certificate.Resource, error) {
 		if slices.Contains(request.Domains, "limited.example.com") {
 			return nil, rateLimitedProblem(`too many failed authorizations (5) for "limited.example.com", ` +
-				`retry after 2100-01-01 00:00:00 UTC: see docs`)
+				testRetryText + `: see docs`)
 		}
 		return testCertResource(t, request.Domains, time.Now().Add(-time.Hour), time.Now().Add(90*24*time.Hour)), nil
 	}
@@ -248,7 +248,7 @@ func TestDomainIssuer_Issue_RateLimitedIdentifierIsPeeledAndSurvivorsResubmitted
 	assert.False(t, quarantine.IsQuarantined("a.example.com"))
 	assert.False(t, quarantine.IsQuarantined("b.example.com"))
 	snapshot := quarantine.Snapshot()
-	expectedHold := time.Date(2100, 1, 1, 0, 1, 0, 0, time.UTC)
+	expectedHold := testRetryAt.Add(rateLimitHoldMargin)
 	assert.True(t, snapshot["limited.example.com"].Until.Equal(expectedHold),
 		"hold must honor the advertised retry time, got %v", snapshot["limited.example.com"].Until)
 
@@ -273,7 +273,7 @@ func TestDomainIssuer_Issue_SecondRateLimitedIdentifierIsPeeledToo(t *testing.T)
 		for _, limited := range []string{"l1.example.com", "l2.example.com"} {
 			if slices.Contains(request.Domains, limited) {
 				return nil, rateLimitedProblem(fmt.Sprintf(
-					`too many failed authorizations (5) for %q, retry after 2100-01-01 00:00:00 UTC: see docs`, limited))
+					`too many failed authorizations (5) for %q, `+testRetryText+`: see docs`, limited))
 			}
 		}
 		return testCertResource(t, request.Domains, time.Now().Add(-time.Hour), time.Now().Add(90*24*time.Hour)), nil
@@ -300,7 +300,7 @@ func TestDomainIssuer_Issue_SecondRateLimitedIdentifierIsPeeledToo(t *testing.T)
 
 func TestDomainIssuer_Issue_UnnamedRateLimitHoldsWholeBatchUntilAdvertisedTime(t *testing.T) {
 	obtainer := &fakeObtainer{respond: func(request certificate.ObtainRequest) (*certificate.Resource, error) {
-		return nil, rateLimitedProblem(`too many new orders recently, retry after 2100-01-01 00:00:00 UTC: see docs`)
+		return nil, rateLimitedProblem(`too many new orders recently, ` + testRetryText + `: see docs`)
 	}}
 
 	issuer, manager, quarantine := testIssuer(t, obtainer, domainIssuerConfig{
@@ -316,7 +316,7 @@ func TestDomainIssuer_Issue_UnnamedRateLimitHoldsWholeBatchUntilAdvertisedTime(t
 
 	// An account-level limit holds everyone until the advertised time; nothing
 	// is resubmitted to burn the budget further.
-	expectedHold := time.Date(2100, 1, 1, 0, 1, 0, 0, time.UTC)
+	expectedHold := testRetryAt.Add(rateLimitHoldMargin)
 	snapshot := quarantine.Snapshot()
 	for _, domain := range []string{"a.example.com", "b.example.com"} {
 		assert.True(t, quarantine.IsQuarantined(domain))

@@ -370,6 +370,20 @@ func TestParseRateLimited(t *testing.T) {
 			retryAfter:  now.Add(2 * time.Hour),
 		},
 		{
+			name:        "delta-seconds past 32 bits clamps to the longest hold",
+			err:         rateLimitedResponse(`too many new orders recently: see docs`, "4294967296"),
+			ok:          true,
+			identifiers: nil,
+			retryAfter:  now.Add(maxRateLimitHold),
+		},
+		{
+			name:        "delta-seconds past 64 bits clamps to the longest hold",
+			err:         rateLimitedResponse(`too many new orders recently: see docs`, "99999999999999999999999"),
+			ok:          true,
+			identifiers: nil,
+			retryAfter:  now.Add(maxRateLimitHold),
+		},
+		{
 			name:        "malformed Retry-After header falls back to the detail text",
 			err:         rateLimitedResponse(textRetry, "soon"),
 			ok:          true,

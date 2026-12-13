@@ -467,15 +467,18 @@ func TestDynamicDomainManager_LoadStatePersistsACappedHold(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, os.WriteFile(statePath, legacy, 0600))
 
+	before := time.Now()
 	testDynamicDomainManager(t, DynamicDomainConfig{StatePath: statePath})
+	after := time.Now()
 
 	data, err := os.ReadFile(statePath)
 	require.NoError(t, err)
 	var saved dynamicDomainsState
 	require.NoError(t, json.Unmarshal(data, &saved))
 	require.Contains(t, saved.Quarantine, "limited.example.com")
-	assert.False(t, saved.Quarantine["limited.example.com"].Until.After(time.Now().Add(maxRateLimitHold)),
-		"the capped hold must reach the state file, got %v", saved.Quarantine["limited.example.com"].Until)
+	until := saved.Quarantine["limited.example.com"].Until
+	assert.False(t, until.Before(before.Add(maxRateLimitHold)) || until.After(after.Add(maxRateLimitHold)),
+		"the state file must hold exactly the capped time, got %v", until)
 }
 
 // The escape hatch: an operator who knows the cause is fixed should not have

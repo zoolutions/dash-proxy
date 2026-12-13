@@ -95,7 +95,9 @@ func (q *domainQuarantine) RecordFailure(domain string, kind quarantineKind) tim
 
 // RecordRateLimited holds a domain until an ACME server's advertised retry
 // time plus a safety margin — retrying earlier is a guaranteed failure that
-// burns more of the limit — and returns the applied hold. A zero or already
+// burns more of the limit — and returns the applied hold. A retry time past
+// maxRateLimitHold is held only that long: such a time is a misbehaving
+// server, and the cap keeps the domain from leaving the air for good. A zero or already
 // passed retry time falls back to the ACME ladder. The failure still counts
 // toward the ladder history either way.
 func (q *domainQuarantine) RecordRateLimited(domain string, retryAfter time.Time) time.Duration {

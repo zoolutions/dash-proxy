@@ -180,13 +180,20 @@ func parseRateLimitedAt(err error, now time.Time) (acmeRateLimit, bool) {
 
 // parseRetryAfterHeader reads a Retry-After value in either form RFC 9110
 // §10.2.3 allows: delta-seconds (a non-negative integer) or an HTTP-date.
+// A delay longer than maxRateLimitHold, however many digits, is read as the
+// longest hold: it still names a real rate limit.
 func parseRetryAfterHeader(value string, now time.Time) (time.Time, bool) {
 	value = strings.TrimSpace(value)
 	if value == "" {
 		return time.Time{}, false
 	}
-	if seconds, err := strconv.ParseUint(value, 10, 32); err == nil {
-		return now.Add(time.Duration(seconds) * time.Second), true
+	seconds, err := strconv.ParseUint(value, 10, 64)
+	if err == nil || errors.Is(err, strconv.ErrRange) {
+		delay := maxRateLimitHold
+		if err == nil && seconds < uint64(maxRateLimitHold/time.Second) {
+			delay = time.Duration(seconds) * time.Second
+		}
+		return now.Add(delay), true
 	}
 	if at, err := http.ParseTime(value); err == nil {
 		return at, true

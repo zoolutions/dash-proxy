@@ -156,6 +156,9 @@ paths:
   "docs/**/*": dx
   "ROADMAP.md": dx
   ".github/**/*": devops
+  ".devcontainer/**/*": devops
+  "takt.yml": devops
+  "internal/toolchain/**/*": devops
   "bin/release": devops
   "**/Dockerfile*": devops
   ".claude/**/*": dx

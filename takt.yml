@@ -15,5 +15,5 @@ jobs:
     timeout: 15m
   # AGENTS.md Workflow -> Verify, in order.
   verify:
-    run: root=$(git rev-parse --show-toplevel) && cd "$root" && test -z "$(gofmt -l internal/ cmd/)" && make build && make test && make lint
+    run: root=$(git rev-parse --show-toplevel) && cd "$root" && fmt=$(gofmt -l internal/ cmd/) && { test -z "$fmt" || { echo "$fmt"; false; }; } && make build && make test && make lint
     timeout: 20m

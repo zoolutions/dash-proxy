@@ -52,7 +52,7 @@ hook-rewritable shapes: no `for`/subshell wrappers, no `| head` on rtk-handled c
 
 Facts the `flow` skills act on.
 
-- **Verify:** `gofmt -l internal/ cmd/` (must print nothing) · `make build` · `make test` · `make lint` (install the golangci-lint version `ci.yml` pins, `go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.11.3`) · `go test -race ./...` when `Router`, `LoadBalancer` or `PauseController` changed
+- **Verify:** `gofmt -l internal/ cmd/` (must print nothing) · `make build` · `make test` · `make lint` (install the golangci-lint version `ci.yml` pins, which `internal/toolchain/pins_test.go` keeps equal to this line: `go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.11.3`) · `go test -race ./...` when `Router`, `LoadBalancer` or `PauseController` changed
 - **Specs:** fast loop `go test ./internal/server -run <Name>`; full suite `make test` (no Docker, no network); two worktrees at once: yes; Takt jobs (`takt.yml`, image `.devcontainer/`, pinned to `go.mod` and `ci.yml` by `internal/toolchain/pins_test.go`) `takt run test`, `takt run lint`, `takt run verify`
 - **CI:** required `build` and `GitHub Actions audit` (ruleset); `ci.yml` jobs `lint-actions` (actionlint, zizmor) and `build` (build, test, lint); `security.yml` runs on schedule or manual dispatch, not on PRs; full suite on the PR; failure report none
 - **Review bot:** cubic (gitar-bot also comments)

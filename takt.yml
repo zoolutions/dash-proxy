@@ -1,3 +1,19 @@
-# Takt jobs run in the Go toolchain image; the root Dockerfile is the
-# production image, whose final stage has no go binary.
-image: golang:1.26.11
+# Takt: https://takt.now/takt-yml/
+# Linux jobs run in .devcontainer/ (Go and golangci-lint at the versions go.mod
+# and ci.yml pin), on any machine of the fleet. Never the root Dockerfile: that
+# is the production image, whose final stage has no go binary.
+image: .devcontainer
+
+# A job starts in the caller's subdirectory, so each one cds to the root
+# first; naming the root first makes the cd fail loudly when git can't.
+jobs:
+  test:
+    run: root=$(git rev-parse --show-toplevel) && cd "$root" && make test
+    timeout: 15m
+  lint:
+    run: root=$(git rev-parse --show-toplevel) && cd "$root" && make lint
+    timeout: 15m
+  # AGENTS.md Workflow -> Verify, in order.
+  verify:
+    run: root=$(git rev-parse --show-toplevel) && cd "$root" && fmt=$(gofmt -l internal/ cmd/) && { test -z "$fmt" || { echo "$fmt"; false; }; } && make build && make test && make lint
+    timeout: 20m

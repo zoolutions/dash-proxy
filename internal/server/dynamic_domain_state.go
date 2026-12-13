@@ -57,7 +57,9 @@ func (dm *DynamicDomainManager) loadState() {
 	}
 	dm.mu.Unlock()
 
-	dm.quarantine.Restore(state.Quarantine)
+	if dm.quarantine.Restore(state.Quarantine) {
+		dm.saveState()
+	}
 
 	slog.Info("Restored dynamic domains state",
 		"path", dm.config.StatePath,

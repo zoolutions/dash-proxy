@@ -38,6 +38,11 @@ func (k quarantineKind) String() string {
 	}
 }
 
+// maxRateLimitHold bounds a rate-limit hold. Let's Encrypt's longest window
+// is a week; an advertised retry beyond it is a misbehaving server or
+// middlebox, and honoring it would take the domain off the air for good.
+const maxRateLimitHold = 7 * 24 * time.Hour
+
 var (
 	acmeBackoffLadder      = []time.Duration{15 * time.Minute, time.Hour, 4 * time.Hour, 24 * time.Hour}
 	preflightBackoffLadder = []time.Duration{5 * time.Minute, 15 * time.Minute, time.Hour, 4 * time.Hour, 24 * time.Hour}
@@ -90,7 +95,9 @@ func (q *domainQuarantine) RecordFailure(domain string, kind quarantineKind) tim
 
 // RecordRateLimited holds a domain until an ACME server's advertised retry
 // time plus a safety margin — retrying earlier is a guaranteed failure that
-// burns more of the limit — and returns the applied hold. A zero or already
+// burns more of the limit — and returns the applied hold. A retry time past
+// maxRateLimitHold is held only that long: such a time is a misbehaving
+// server, and the cap keeps the domain from leaving the air for good. A zero or already
 // passed retry time falls back to the ACME ladder. The failure still counts
 // toward the ladder history either way.
 func (q *domainQuarantine) RecordRateLimited(domain string, retryAfter time.Time) time.Duration {
@@ -107,6 +114,9 @@ func (q *domainQuarantine) RecordRateLimited(domain string, retryAfter time.Time
 		return backoff
 	}
 
+	if limit := now.Add(maxRateLimitHold); until.After(limit) {
+		until = limit
+	}
 	entry.Until = until
 	return until.Sub(now)
 }
@@ -196,13 +206,22 @@ func (q *domainQuarantine) Snapshot() map[string]quarantineEntry {
 	return snapshot
 }
 
-// Restore replaces the quarantine state from a persisted snapshot.
-func (q *domainQuarantine) Restore(snapshot map[string]quarantineEntry) {
+// Restore replaces the quarantine state from a persisted snapshot and reports
+// whether it shortened a hold, so the caller can persist the capped value.
+func (q *domainQuarantine) Restore(snapshot map[string]quarantineEntry) (capped bool) {
 	q.mu.Lock()
 	defer q.mu.Unlock()
 
+	// A state file written before maxRateLimitHold existed can carry a
+	// far-future rate-limit hold; no hold outlasts the cap.
+	limit := q.now().Add(maxRateLimitHold)
 	q.entries = make(map[string]*quarantineEntry, len(snapshot))
 	for domain, entry := range snapshot {
-		q.entries[domain] = &quarantineEntry{Until: entry.Until, Failures: entry.Failures, Kind: entry.Kind}
+		until := entry.Until
+		if until.After(limit) {
+			until, capped = limit, true
+		}
+		q.entries[domain] = &quarantineEntry{Until: until, Failures: entry.Failures, Kind: entry.Kind}
 	}
+	return capped
 }

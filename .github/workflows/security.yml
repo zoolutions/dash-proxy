@@ -354,7 +354,7 @@ jobs:
             echo
             echo '</details>'
             echo
-            echo "Standard library findings are usually cleared by bumping the \`go\` directive in \`go.mod\` (and any \`FROM golang:\` base image) to the version named under \"Fixed in\"."
+            echo "Standard library findings are usually cleared by bumping the \`go\` directive in \`go.mod\` (and any \`FROM golang:\` base image, and \`image:\` in \`takt.yml\`) to the version named under \"Fixed in\"."
             echo
             echo "An entry marked \"accepted, but now fixed\" means an ID in this workflow's ACCEPTED list has gained a fix for a module path we import: upgrade and drop the ID, rather than re-accepting it."
           } > "${RUNNER_TEMP}/body.md"

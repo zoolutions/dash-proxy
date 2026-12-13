@@ -95,6 +95,19 @@ func TestDomainQuarantine_RecordRateLimitedFallsBackToLadder(t *testing.T) {
 	assert.Equal(t, time.Hour, q.RecordRateLimited("limited.example.com", start.Add(-time.Hour)))
 }
 
+func TestDomainQuarantine_RecordRateLimitedCapsTheHold(t *testing.T) {
+	start := time.Now()
+	q, current := testQuarantineAt(start)
+
+	// A misbehaving server or middlebox advertising decades away must not
+	// take the domain off the air for good.
+	backoff := q.RecordRateLimited("limited.example.com", start.Add(136*365*24*time.Hour))
+	assert.Equal(t, maxRateLimitHold, backoff)
+
+	*current = start.Add(maxRateLimitHold + time.Second)
+	assert.False(t, q.IsQuarantined("limited.example.com"))
+}
+
 func TestDomainQuarantine_Filter(t *testing.T) {
 	q, _ := testQuarantineAt(time.Now())
 
@@ -119,6 +132,31 @@ func TestDomainQuarantine_SnapshotRestore(t *testing.T) {
 	restored.Restore(snapshot)
 	assert.True(t, restored.IsQuarantined("bad.example.com"))
 	assert.Equal(t, 4*time.Hour, restored.RecordFailure("bad.example.com", quarantineACME))
+}
+
+func TestDomainQuarantine_RestoreCapsAPersistedHold(t *testing.T) {
+	start := time.Now()
+	q, current := testQuarantineAt(start)
+
+	// A state file written before the cap can carry a far-future hold.
+	assert.True(t, q.Restore(map[string]quarantineEntry{
+		"limited.example.com": {Until: start.Add(76 * 365 * 24 * time.Hour), Failures: 1, Kind: quarantineRateLimited},
+		"bad.example.com":     {Until: start.Add(time.Hour), Failures: 2, Kind: quarantineACME},
+	}), "a shortened hold must be reported")
+	assert.False(t, q.Restore(map[string]quarantineEntry{
+		"bad.example.com": {Until: start.Add(time.Hour), Failures: 2, Kind: quarantineACME},
+	}), "nothing shortened, nothing to report")
+	q.Restore(map[string]quarantineEntry{
+		"limited.example.com": {Until: start.Add(76 * 365 * 24 * time.Hour), Failures: 1, Kind: quarantineRateLimited},
+		"bad.example.com":     {Until: start.Add(time.Hour), Failures: 2, Kind: quarantineACME},
+	})
+
+	*current = start.Add(maxRateLimitHold + time.Second)
+	assert.False(t, q.IsQuarantined("limited.example.com"))
+
+	snapshot := q.Snapshot()
+	assert.True(t, start.Add(time.Hour).Equal(snapshot["bad.example.com"].Until), "a hold inside the cap is kept as is")
+	assert.Equal(t, quarantineRateLimited, snapshot["limited.example.com"].Kind)
 }
 
 func TestDomainQuarantine_ReleaseLiftsTheHoldButKeepsTheLadder(t *testing.T) {

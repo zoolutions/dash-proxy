@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net"
 	"net/http"
@@ -454,6 +455,30 @@ func TestDynamicDomainManager_LoadStateSkipsNilEntries(t *testing.T) {
 	status := dm.Status()
 	assert.NotContains(t, status.Services, "broken")
 	assert.Contains(t, status.Services, "ok")
+}
+
+// A hold the cap shortened at boot is written back, or a proxy restarted more
+// often than weekly would re-cap the same far-future value forever.
+func TestDynamicDomainManager_LoadStatePersistsACappedHold(t *testing.T) {
+	statePath := filepath.Join(t.TempDir(), "dynamic-domains.state")
+	legacy, err := json.Marshal(dynamicDomainsState{Quarantine: map[string]quarantineEntry{
+		"limited.example.com": {Until: time.Now().Add(76 * 365 * 24 * time.Hour), Failures: 1, Kind: quarantineRateLimited},
+	}})
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(statePath, legacy, 0600))
+
+	before := time.Now()
+	testDynamicDomainManager(t, DynamicDomainConfig{StatePath: statePath})
+	after := time.Now()
+
+	data, err := os.ReadFile(statePath)
+	require.NoError(t, err)
+	var saved dynamicDomainsState
+	require.NoError(t, json.Unmarshal(data, &saved))
+	require.Contains(t, saved.Quarantine, "limited.example.com")
+	until := saved.Quarantine["limited.example.com"].Until
+	assert.False(t, until.Before(before.Add(maxRateLimitHold)) || until.After(after.Add(maxRateLimitHold)),
+		"the state file must hold exactly the capped time, got %v", until)
 }
 
 // The escape hatch: an operator who knows the cause is fixed should not have

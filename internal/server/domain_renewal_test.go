@@ -44,7 +44,7 @@ func TestCertRenewer_RateLimitedMemberIsHeldAloneAndDroppedFromNextRenewal(t *te
 		for _, domain := range request.Domains {
 			if domain == "limited.example.com" {
 				return nil, rateLimitedProblem(`too many failed authorizations (5) for "limited.example.com", ` +
-					`retry after 2100-01-01 00:00:00 UTC: see docs`)
+					testRetryText + `: see docs`)
 			}
 		}
 		return testCertResource(t, request.Domains, time.Now().Add(-time.Hour), time.Now().Add(90*24*time.Hour)), nil
@@ -67,7 +67,7 @@ func TestCertRenewer_RateLimitedMemberIsHeldAloneAndDroppedFromNextRenewal(t *te
 	assert.True(t, quarantine.IsQuarantined("limited.example.com"))
 	assert.False(t, quarantine.IsQuarantined("kept.example.com"))
 	snapshot := quarantine.Snapshot()
-	expectedHold := time.Date(2100, 1, 1, 0, 1, 0, 0, time.UTC)
+	expectedHold := testRetryAt.Add(rateLimitHoldMargin)
 	assert.True(t, snapshot["limited.example.com"].Until.Equal(expectedHold),
 		"hold must honor the advertised retry time, got %v", snapshot["limited.example.com"].Until)
 
@@ -706,7 +706,7 @@ func TestCertRenewer_AccountLevelRateLimitStopsThePartitionLoop(t *testing.T) {
 
 	quarantine := newDomainQuarantine()
 	obtainer := &fakeObtainer{respond: func(request certificate.ObtainRequest) (*certificate.Resource, error) {
-		return nil, rateLimitedProblem(`too many new orders recently, retry after 2100-01-01 00:00:00 UTC: see docs`)
+		return nil, rateLimitedProblem(`too many new orders recently, ` + testRetryText + `: see docs`)
 	}}
 
 	renewer := newCertRenewer(manager, quarantine, certRenewerConfig{Obtainer: obtainer})
@@ -724,7 +724,7 @@ func TestCertRenewer_AccountLevelRateLimitStopsThePartitionLoop(t *testing.T) {
 	// reconcile near expiry would otherwise compact the batch and submit it
 	// into the same account limit.
 	assert.True(t, quarantine.IsQuarantined("y.b.test"))
-	expectedHold := time.Date(2100, 1, 1, 0, 1, 0, 0, time.UTC)
+	expectedHold := testRetryAt.Add(rateLimitHoldMargin)
 	snapshot := quarantine.Snapshot()
 	assert.True(t, snapshot["y.b.test"].Until.Equal(expectedHold),
 		"the unsubmitted partition must hold until the advertised retry time, got %v", snapshot["y.b.test"].Until)
@@ -737,7 +737,7 @@ func TestCertRenewer_AccountLevelRateLimitIsScopedToItsDirectory(t *testing.T) {
 	obtainer := &fakeObtainer{}
 	obtainer.respond = func(request certificate.ObtainRequest) (*certificate.Resource, error) {
 		if slices.Contains(request.Domains, "plain.example.net") {
-			return nil, rateLimitedProblem(`too many new orders recently, retry after 2100-01-01 00:00:00 UTC: see docs`)
+			return nil, rateLimitedProblem(`too many new orders recently, ` + testRetryText + `: see docs`)
 		}
 		return testCertResource(t, request.Domains, time.Now().Add(-time.Hour), time.Now().Add(90*24*time.Hour)), nil
 	}

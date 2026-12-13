@@ -960,7 +960,7 @@ To watch it happen, or to see why a certificate has not arrived:
 A `preflight` hold means the domain does not point here yet — repoint it and
 the proxy will pick it up on its own. An `acme` hold means the certificate
 authority rejected an order, and lifts the same way. A `rate_limited` hold is
-the authority's own window, and waits it out.
+the authority's own window, and waits it out, for at most a week.
 
 Both `domains list` and `domains stats` take `--json` for scripts and the `dash`
 gem; the hold shows up under `quarantine.<domain>` with `until`, `failures` and

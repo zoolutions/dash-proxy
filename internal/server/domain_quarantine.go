@@ -209,8 +209,15 @@ func (q *domainQuarantine) Restore(snapshot map[string]quarantineEntry) {
 	q.mu.Lock()
 	defer q.mu.Unlock()
 
+	// A state file written before maxRateLimitHold existed can carry a
+	// far-future rate-limit hold; no hold outlasts the cap.
+	limit := q.now().Add(maxRateLimitHold)
 	q.entries = make(map[string]*quarantineEntry, len(snapshot))
 	for domain, entry := range snapshot {
-		q.entries[domain] = &quarantineEntry{Until: entry.Until, Failures: entry.Failures, Kind: entry.Kind}
+		until := entry.Until
+		if until.After(limit) {
+			until = limit
+		}
+		q.entries[domain] = &quarantineEntry{Until: until, Failures: entry.Failures, Kind: entry.Kind}
 	}
 }

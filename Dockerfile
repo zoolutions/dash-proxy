@@ -19,6 +19,10 @@ EXPOSE 80 443
 # tag ships yet. Drop this layer once the FROM tag above carries libc6 >= 8.13.
 RUN apt-get update \
     && apt-get install -y --no-install-recommends --only-upgrade libc6 libc-bin \
+    && for pkg in libc6 libc-bin; do \
+         dpkg --compare-versions "$(dpkg-query -W -f='${Version}' "$pkg")" ge 2.39-0ubuntu8.13 \
+           || { echo "$pkg is below 2.39-0ubuntu8.13" >&2; exit 1; }; \
+       done \
     && rm -rf /var/lib/apt/lists/*
 
 # ubuntu:noble already ships a uid-1000 `ubuntu` user, so this lands on uid 1001

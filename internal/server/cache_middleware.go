@@ -328,6 +328,9 @@ func (h *CacheMiddleware) revalidate(r *http.Request, lookup cacheLookup, stored
 	// already on its way out. The service name is carried over for the target's
 	// metrics: a series without one is a series ForgetTarget can never reach.
 	ctx := context.WithValue(context.WithoutCancel(r.Context()), contextKeyRequestContext, &loggingRequestContext{Service: h.config.Service})
+	// Nor its error record: a failed refresh would otherwise ask the client's
+	// error page to render on top of the stale copy it was already sent.
+	ctx = context.WithValue(ctx, contextKeyErrorResponse, &errorResponse{})
 	ctx, cancel := context.WithTimeout(ctx, DefaultCacheRevalidateTimeout)
 
 	background := r.Clone(ctx)

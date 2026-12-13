@@ -51,6 +51,8 @@ type cachingResponseWriter struct {
 	header        http.Header
 	initialAge    time.Duration
 	policy        cachePolicy
+	// declaredLength is the Content-Length the response promised, or -1.
+	declaredLength int64
 }
 
 func (w *cachingResponseWriter) WriteHeader(statusCode int) {
@@ -77,16 +79,23 @@ func (w *cachingResponseWriter) Write(data []byte) (int, error) {
 		w.WriteHeader(http.StatusOK)
 	}
 
+	n, err := w.ResponseWriter.Write(data)
+
 	if w.capturing {
-		if int64(len(w.body)+len(data)) > w.options.maxBodySize() {
+		switch {
+		case err != nil || n < len(data):
+			// The client went away mid-body. What it got is not the response,
+			// and storing it would serve the truncation to everyone after.
+			w.refuse(cacheRefusalIncomplete)
+		case int64(len(w.body)+len(data)) > w.options.maxBodySize():
 			// Too big to keep, but the client asked for all of it.
 			w.refuse(cacheRefusalTooLarge)
-		} else {
+		default:
 			w.body = append(w.body, data...)
 		}
 	}
 
-	return w.ResponseWriter.Write(data)
+	return n, err
 }
 
 func (w *cachingResponseWriter) Flush() {
@@ -116,8 +125,20 @@ func (w *cachingResponseWriter) finish() {
 		return
 	}
 
+	// A handler that wrote nothing has no response to store, and the status is
+	// not ours to choose: a buffer or the proxy recorded one for the error page
+	// above to render, and committing a 200 here would send that page as a 200
+	// -- and store it.
 	if !w.wroteHeader {
-		w.WriteHeader(http.StatusOK)
+		w.refuse(cacheRefusalNoResponse)
+		return
+	}
+
+	// Short of what it promised, whatever cut it short -- a hangup the
+	// client write reported, or a spill that failed to read back while every
+	// client write succeeded -- it is not the response.
+	if w.capturing && w.declaredLength >= 0 && int64(len(w.body)) != w.declaredLength {
+		w.refuse(cacheRefusalIncomplete)
 	}
 }
 
@@ -177,6 +198,10 @@ func (w *cachingResponseWriter) decide() {
 	w.capturing = true
 	w.policy = policy
 	w.initialAge = parseAgeHeader(w.Header().Get("Age"))
+	w.declaredLength = -1
+	if declared, err := strconv.ParseInt(w.Header().Get("Content-Length"), 10, 64); err == nil && declared >= 0 {
+		w.declaredLength = declared
+	}
 	w.header = storableHeader(w.Header())
 }
 

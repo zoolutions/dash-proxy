@@ -77,6 +77,7 @@ func (h *CompressionMiddleware) ServeHTTP(w http.ResponseWriter, r *http.Request
 		options:        h.options,
 		encoding:       h.options.negotiate(r.Header.Get("Accept-Encoding")),
 		bodyExpected:   r.Method != http.MethodHead,
+		credentialed:   h.options.DisableOnAuth && requestCarriesCredentials(r),
 		statusCode:     http.StatusOK,
 	}
 	defer writer.finish()
@@ -96,6 +97,7 @@ type compressingResponseWriter struct {
 	options      CompressionOptions
 	encoding     string
 	bodyExpected bool
+	credentialed bool
 
 	statusCode  int
 	headerSeen  bool
@@ -105,6 +107,7 @@ type compressingResponseWriter struct {
 	hijacked    bool
 
 	encoder responseEncoder
+	padding int
 	buffer  []byte
 	err     error
 }
@@ -204,7 +207,7 @@ func (w *compressingResponseWriter) decideFromHeaders() {
 		return
 	}
 
-	if !w.options.compressibleContentType(contentType) || w.encoding == "" || w.declaredContentLength() >= 0 {
+	if !w.options.compressibleContentType(contentType) || w.encoding == "" || w.guarded() || w.declaredContentLength() >= 0 {
 		w.decide()
 	}
 }
@@ -228,7 +231,7 @@ func (w *compressingResponseWriter) decide() {
 			// cache holding both representations has to key them apart.
 			addVaryOnAcceptEncoding(w.Header())
 
-			if w.encoding != "" && w.bodyAtLeast(w.options.minLength()) {
+			if w.encoding != "" && !w.guarded() && w.bodyAtLeast(w.options.minLength()) {
 				if sniffed != "" {
 					// net/http sniffs the bytes it is handed, which after this point
 					// are compressed ones. Pin what the body actually is.
@@ -258,9 +261,19 @@ func (w *compressingResponseWriter) mayCompress() bool {
 	return w.Header().Get("Content-Range") == ""
 }
 
+// guarded is the BREACH guard: a user-specific response is where a secret sits
+// next to reflected input, so it is not worth the risk of compressing. It stays
+// out of mayCompress so the response still carries Vary like any other
+// compressible one.
+func (w *compressingResponseWriter) guarded() bool {
+	return w.options.DisableOnAuth && (w.credentialed || w.Header().Get("Set-Cookie") != "")
+}
+
 func (w *compressingResponseWriter) startCompressing() {
 	w.compressing = true
 	w.encoder = acquireEncoder(w.encoding, w.ResponseWriter)
+	w.padding = jitterLength(w.options.jitter())
+	startPadding(w.encoding, w.encoder, w.padding)
 
 	header := w.Header()
 	header.Set("Content-Encoding", w.encoding)
@@ -327,14 +340,17 @@ func (w *compressingResponseWriter) declaredContentLength() int64 {
 }
 
 func (w *compressingResponseWriter) finish() {
-	if w.hijacked {
+	// A handler that wrote nothing leaves the status to whoever is above:
+	// the root error page renders the status a buffer only recorded, and
+	// committing a 200 here would send that page as a 200.
+	if w.hijacked || !w.headerSeen {
 		return
 	}
 
 	w.decide()
 
 	if w.compressing {
-		if err := w.encoder.Close(); err != nil && w.err == nil {
+		if err := closePadded(w.encoding, w.encoder, w.ResponseWriter, w.padding); err != nil && w.err == nil {
 			w.err = err
 		}
 		releaseEncoder(w.encoding, w.encoder)

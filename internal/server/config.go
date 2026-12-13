@@ -109,6 +109,13 @@ type Config struct {
 	CacheLeaseTTL  time.Duration
 	CacheLeaseWait time.Duration
 
+	// BufferDir is where buffered bodies past their memory allowance spill.
+	// Empty means the system temp directory.
+	BufferDir string
+	// BufferDiskLimit caps the bytes every spill file together may hold. Zero
+	// means no limit.
+	BufferDiskLimit int64
+
 	AlternateConfigDir string
 
 	// ACME configuration for automatic certificate management

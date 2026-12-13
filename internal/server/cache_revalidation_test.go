@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -318,4 +319,42 @@ func TestCacheMiddleware_ConditionalRequestOnAColdCacheIsPassedThrough(t *testin
 	assert.Equal(t, http.StatusNotModified, response.Code)
 	assert.True(t, conditional.Load(), "the client's own request keeps its validator")
 	assert.Equal(t, int64(1), origin.Load())
+}
+
+// A background refresh that fails records its error status somewhere of its
+// own: the client request it was cloned from has already been answered from
+// the stale copy, and its error page must not be told to render on top.
+func TestCacheMiddleware_RevalidationErrorDoesNotReachTheClientsErrorPage(t *testing.T) {
+	var origin atomic.Int64
+	recorded := make(chan struct{})
+
+	middleware, _ := testCacheHandler(t, CacheOptions{Enabled: true}, func(w http.ResponseWriter, r *http.Request) {
+		if origin.Add(1) > 1 {
+			SetErrorResponse(w, r, http.StatusInsufficientStorage, nil)
+			close(recorded)
+			return
+		}
+		w.Header().Set("Cache-Control", "public, max-age=1, stale-while-revalidate=600")
+		w.Write([]byte("body"))
+	})
+
+	now := time.Now()
+	middleware.now = func() time.Time { return now }
+
+	getCached(middleware, "http://example.com/p")
+	now = now.Add(30 * time.Second)
+
+	clientError := &errorResponse{}
+	req := httptest.NewRequest(http.MethodGet, "http://example.com/p", nil)
+	req = req.WithContext(context.WithValue(req.Context(), contextKeyErrorResponse, clientError))
+
+	stale := sendCacheRequest(middleware, req)
+	assert.Equal(t, "body", stale.Body.String())
+
+	select {
+	case <-recorded:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the background refresh never ran")
+	}
+	assert.Zero(t, clientError.StatusCode)
 }

@@ -38,6 +38,7 @@ func recordResponseFraming(res *http.Response) {
 type ResponseBufferMiddleware struct {
 	maxMemBytes int64
 	maxBytes    int64
+	spool       *BufferSpool
 	next        http.Handler
 }
 
@@ -50,7 +51,7 @@ func WithResponseBufferMiddleware(maxMemBytes, maxBytes int64, next http.Handler
 }
 
 func (h *ResponseBufferMiddleware) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	responseBuffer := NewBufferedWriteCloser(h.maxBytes, h.maxMemBytes)
+	responseBuffer := newBuffer(h.maxBytes, h.maxMemBytes, h.bufferSpool())
 	responseWriter := &bufferedResponseWriter{ResponseWriter: w, statusCode: http.StatusOK, buffer: responseBuffer}
 	defer responseBuffer.Close()
 
@@ -62,15 +63,63 @@ func (h *ResponseBufferMiddleware) ServeHTTP(w http.ResponseWriter, r *http.Requ
 
 	err := responseWriter.Send()
 	if err != nil {
+		// A buffer that refused nothing failed while sending, with the headers
+		// already out: either the client went away or the spill file failed to
+		// read back. There is no error page left to render, and asking for one
+		// would write a second header.
+		if responseWriter.buffer.Err() == nil {
+			if errors.Is(err, ErrBufferSpillRead) {
+				slog.Error("Error reading back a buffered response", "path", r.URL.Path, "error", err)
+			} else {
+				slog.Info("Client went away during a buffered response", "path", r.URL.Path, "error", err)
+			}
+			return
+		}
+
+		discardRefusedResponseHeaders(w.Header())
+
 		if errors.Is(err, ErrMaximumSizeExceeded) {
 			slog.Info("Response exceeded max response limit", "path", r.URL.Path)
 			SetErrorResponse(w, r, http.StatusInternalServerError, nil)
+		} else if errors.Is(err, ErrBufferDiskLimitExceeded) {
+			slog.Warn("Response exceeds the buffer disk limit", "path", r.URL.Path)
+			SetErrorResponse(w, r, http.StatusInsufficientStorage, nil)
 		} else {
 			slog.Error("Error sending response", "path", r.URL.Path, "error", err)
 			SetErrorResponse(w, r, http.StatusInternalServerError, nil)
 		}
 		return
 	}
+}
+
+// refusedResponseHeaders describe the target's response, which the client will
+// not get: its framing would truncate or garble the error page, and its
+// validators and freshness would let a cache keep that page as the resource.
+var refusedResponseHeaders = []string{
+	"Content-Length",
+	"Content-Encoding",
+	"Content-Disposition",
+	"Content-Range",
+	"Accept-Ranges",
+	"ETag",
+	"Last-Modified",
+	"Expires",
+}
+
+func discardRefusedResponseHeaders(header http.Header) {
+	for _, name := range refusedResponseHeaders {
+		header.Del(name)
+	}
+
+	// A 500 or 507 here is about this moment's limits, not the resource.
+	header.Set("Cache-Control", "no-store")
+}
+
+func (h *ResponseBufferMiddleware) bufferSpool() *BufferSpool {
+	if h.spool != nil {
+		return h.spool
+	}
+	return currentBufferSpool()
 }
 
 type bufferedResponseWriter struct {
@@ -84,8 +133,8 @@ type bufferedResponseWriter struct {
 }
 
 func (w *bufferedResponseWriter) Send() error {
-	if w.buffer.Overflowed() {
-		return ErrMaximumSizeExceeded
+	if err := w.buffer.Err(); err != nil {
+		return err
 	}
 
 	if w.hijacked || w.bypass {
@@ -146,11 +195,10 @@ func (w *bufferedResponseWriter) Write(data []byte) (int, error) {
 	}
 
 	n, err := w.buffer.Write(data)
-	if errors.Is(err, ErrMaximumSizeExceeded) {
+	if errors.Is(err, ErrMaximumSizeExceeded) || errors.Is(err, ErrBufferDiskLimitExceeded) {
 		// Returning an error here will cause the ReverseProxy to panic. If the
-		// error is that we're exceeding the limit, just pretend it was all
-		// fine. We'll handle the overflow condition when we send the buffer to
-		// the client.
+		// error is that we're exceeding a limit, just pretend it was all fine.
+		// We'll handle the condition when we send the buffer to the client.
 		return len(data), nil
 	}
 

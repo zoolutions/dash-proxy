@@ -396,3 +396,76 @@ func TestRunCommand_ACMEDNSProviderEnvSupportsMappings(t *testing.T) {
 	assert.Equal(t, map[string]acme.ProviderName{"platform.example": acme.ProviderCloudflare},
 		globalConfig.ACMEDNSProviderZones)
 }
+
+func TestRunCommand_BufferSpoolFlags(t *testing.T) {
+	testClearEnv(t, "BUFFER_DIR", "BUFFER_DISK_LIMIT")
+
+	globalConfig = server.Config{}
+
+	cmd := newRunCommand().cmd
+
+	dir := cmd.Flags().Lookup("buffer-dir")
+	require.NotNil(t, dir)
+	assert.Equal(t, "", dir.DefValue)
+
+	limit := cmd.Flags().Lookup("buffer-disk-limit")
+	require.NotNil(t, limit)
+	assert.Equal(t, "0", limit.DefValue)
+
+	require.NoError(t, cmd.Flags().Parse([]string{"--buffer-dir=/var/spool/dash-proxy", "--buffer-disk-limit=1073741824"}))
+	assert.Equal(t, "/var/spool/dash-proxy", globalConfig.BufferDir)
+	assert.Equal(t, int64(1073741824), globalConfig.BufferDiskLimit)
+}
+
+func TestRunCommand_BufferSpoolEnv(t *testing.T) {
+	testClearEnv(t, "BUFFER_DIR", "BUFFER_DISK_LIMIT")
+	t.Setenv("BUFFER_DIR", "/mnt/spool")
+	t.Setenv("BUFFER_DISK_LIMIT", "4096")
+
+	globalConfig = server.Config{}
+
+	cmd := newRunCommand().cmd
+	require.NoError(t, cmd.Flags().Parse(nil))
+
+	assert.Equal(t, "/mnt/spool", globalConfig.BufferDir)
+	assert.Equal(t, int64(4096), globalConfig.BufferDiskLimit)
+}
+
+func TestRunCommand_BufferDiskLimitPreRun(t *testing.T) {
+	testClearEnv(t, "LOG_FORMAT", "TRACE_CONTEXT", "MIN_TLS", "ACME_DNS_PROVIDER", "CACHE_STORE", "BUFFER_DIR", "BUFFER_DISK_LIMIT")
+
+	globalConfig = server.Config{}
+
+	runCommand := newRunCommand()
+	require.NoError(t, runCommand.cmd.Flags().Parse([]string{"--buffer-disk-limit=-1"}))
+
+	require.ErrorContains(t, runCommand.preRun(runCommand.cmd, nil), "buffer-disk-limit")
+}
+
+// A disk cap that silently reads as "no limit" fails open, so a value that
+// does not parse is refused rather than ignored.
+func TestRunCommand_BufferDiskLimitEnvMustParse(t *testing.T) {
+	testClearEnv(t, "LOG_FORMAT", "TRACE_CONTEXT", "MIN_TLS", "ACME_DNS_PROVIDER", "CACHE_STORE", "BUFFER_DIR", "BUFFER_DISK_LIMIT")
+	t.Setenv("BUFFER_DISK_LIMIT", "2G")
+
+	globalConfig = server.Config{}
+
+	runCommand := newRunCommand()
+	require.NoError(t, runCommand.cmd.Flags().Parse(nil))
+
+	require.ErrorContains(t, runCommand.preRun(runCommand.cmd, nil), "BUFFER_DISK_LIMIT")
+}
+
+// Set but empty, as a compose file's ${LIMIT:-} leaves it, is "not set".
+func TestRunCommand_BufferDiskLimitEnvEmptyIsUnset(t *testing.T) {
+	testClearEnv(t, "LOG_FORMAT", "TRACE_CONTEXT", "MIN_TLS", "ACME_DNS_PROVIDER", "CACHE_STORE", "BUFFER_DIR", "BUFFER_DISK_LIMIT")
+	t.Setenv("BUFFER_DISK_LIMIT", "")
+
+	globalConfig = server.Config{}
+
+	runCommand := newRunCommand()
+	require.NoError(t, runCommand.cmd.Flags().Parse(nil))
+
+	require.NoError(t, runCommand.preRun(runCommand.cmd, nil))
+	assert.Equal(t, int64(0), globalConfig.BufferDiskLimit)
+}

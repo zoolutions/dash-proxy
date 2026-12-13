@@ -80,9 +80,10 @@ func TestTaktRunsJobsInTheDevcontainerFromTheRoot(t *testing.T) {
 	for _, m := range regexp.MustCompile(`(?m)^  (\w+):\n    run: (.*)$`).FindAllStringSubmatch(takt, -1) {
 		jobs[m[1]] = m[2]
 	}
-	// Every key under jobs:, whatever its name or key order, so no job escapes
-	// the pairs read above.
-	declared := regexp.MustCompile(`(?m)^  (\S+):$`).FindAllString(takt, -1)
+	// Every line at a job's indent that is not a comment, whatever the job's
+	// name, key order, trailing comment or flow style, so no job escapes the
+	// pairs read above.
+	declared := regexp.MustCompile(`(?m)^  [^\s#]`).FindAllString(takt, -1)
 	require.Len(t, declared, len(jobs), "every job's first key is run:")
 	require.ElementsMatch(t, []string{"test", "lint", "verify"}, keys(jobs))
 	for name, run := range jobs {

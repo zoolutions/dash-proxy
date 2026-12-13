@@ -139,6 +139,13 @@ func TestDomainQuarantine_RestoreCapsAPersistedHold(t *testing.T) {
 	q, current := testQuarantineAt(start)
 
 	// A state file written before the cap can carry a far-future hold.
+	assert.True(t, q.Restore(map[string]quarantineEntry{
+		"limited.example.com": {Until: start.Add(76 * 365 * 24 * time.Hour), Failures: 1, Kind: quarantineRateLimited},
+		"bad.example.com":     {Until: start.Add(time.Hour), Failures: 2, Kind: quarantineACME},
+	}), "a shortened hold must be reported")
+	assert.False(t, q.Restore(map[string]quarantineEntry{
+		"bad.example.com": {Until: start.Add(time.Hour), Failures: 2, Kind: quarantineACME},
+	}), "nothing shortened, nothing to report")
 	q.Restore(map[string]quarantineEntry{
 		"limited.example.com": {Until: start.Add(76 * 365 * 24 * time.Hour), Failures: 1, Kind: quarantineRateLimited},
 		"bad.example.com":     {Until: start.Add(time.Hour), Failures: 2, Kind: quarantineACME},

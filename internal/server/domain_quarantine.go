@@ -204,8 +204,9 @@ func (q *domainQuarantine) Snapshot() map[string]quarantineEntry {
 	return snapshot
 }
 
-// Restore replaces the quarantine state from a persisted snapshot.
-func (q *domainQuarantine) Restore(snapshot map[string]quarantineEntry) {
+// Restore replaces the quarantine state from a persisted snapshot and reports
+// whether it shortened a hold, so the caller can persist the capped value.
+func (q *domainQuarantine) Restore(snapshot map[string]quarantineEntry) (capped bool) {
 	q.mu.Lock()
 	defer q.mu.Unlock()
 
@@ -216,8 +217,9 @@ func (q *domainQuarantine) Restore(snapshot map[string]quarantineEntry) {
 	for domain, entry := range snapshot {
 		until := entry.Until
 		if until.After(limit) {
-			until = limit
+			until, capped = limit, true
 		}
 		q.entries[domain] = &quarantineEntry{Until: until, Failures: entry.Failures, Kind: entry.Kind}
 	}
+	return capped
 }

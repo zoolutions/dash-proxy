@@ -1,0 +1,3 @@
+# Takt jobs run in the Go toolchain image; the root Dockerfile is the
+# production image, whose final stage has no go binary.
+image: golang:1.26.11

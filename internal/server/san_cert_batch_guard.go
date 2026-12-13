@@ -168,7 +168,13 @@ func (m *SANCertManager) attributeBatchFailure(err error, ordered, requested []s
 		return guard.attributeRateLimit(limit, ordered, requested)
 	}
 
+	// A failure set naming every member of the order is no narrower than
+	// the order: a shared cause (DNS provider credentials, an ACME outage
+	// mid-challenge) fails every authorization at once. The probe decides.
 	culprits := failedDomainsFromError(err, ordered)
+	if len(culprits) == len(ordered) {
+		culprits = nil
+	}
 	if len(culprits) == 0 {
 		culprits, _ = probeDomains(ordered, guard.preflight, m.hasDNSProviderFor)
 	}

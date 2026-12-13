@@ -2,8 +2,10 @@ package server
 
 import (
 	"errors"
+	"net/http"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -101,8 +103,9 @@ var (
 	quotedNamePattern = regexp.MustCompile(`"([^"]+)"`)
 
 	// Boulder embeds the earliest permitted retry in the detail text ("retry
-	// after 2026-08-21 06:00:00 UTC" or an RFC3339 stamp); lego does not carry
-	// the Retry-After header onto the error, so the text is the only source.
+	// after 2026-08-21 06:00:00 UTC" or an RFC3339 stamp). lego carries the
+	// Retry-After header on *acme.RateLimitedError, which is preferred; the
+	// text is the fallback when the header is missing or unparseable.
 	retryAfterPattern = regexp.MustCompile(
 		`retry after ([0-9]{4}-[0-9]{2}-[0-9]{2}[T ][0-9]{2}:[0-9]{2}:[0-9]{2}(?:Z|[+-][0-9]{2}:[0-9]{2}| [A-Z]{1,5})?)`)
 )
@@ -113,19 +116,32 @@ var retryAfterLayouts = []string{
 	"2006-01-02 15:04:05",
 }
 
+// rateLimitRejection is one rateLimited problem and the Retry-After header
+// its response carried, empty when lego did not keep one.
+type rateLimitRejection struct {
+	details    *acme.ProblemDetails
+	retryAfter string
+}
+
 // parseRateLimited recognizes an ACME rateLimited rejection anywhere in an
 // error chain and extracts the identifiers it names — subproblem identifiers
 // plus quoted hostnames in the detail text — and the latest advertised retry
 // time. A per-domain failure set counts only when every member is a rate
 // limit; a mixed set takes the attribution ladder instead.
 func parseRateLimited(err error) (acmeRateLimit, bool) {
-	problems, ok := rateLimitedProblems(err)
+	return parseRateLimitedAt(err, time.Now())
+}
+
+// parseRateLimitedAt is parseRateLimited with the clock a delta-seconds
+// Retry-After counts from.
+func parseRateLimitedAt(err error, now time.Time) (acmeRateLimit, bool) {
+	rejections, ok := rateLimitedProblems(err)
 	if !ok {
 		return acmeRateLimit{}, false
 	}
 	// lego's per-domain sets unwrap in map order; sort so the result is stable.
-	slices.SortFunc(problems, func(a, b *acme.ProblemDetails) int {
-		return strings.Compare(a.Detail, b.Detail)
+	slices.SortFunc(rejections, func(a, b rateLimitRejection) int {
+		return strings.Compare(a.details.Detail, b.details.Detail)
 	})
 
 	limit := acmeRateLimit{}
@@ -141,7 +157,8 @@ func parseRateLimited(err error) (acmeRateLimit, bool) {
 		limit.identifiers = append(limit.identifiers, name)
 	}
 
-	for _, details := range problems {
+	for _, rejection := range rejections {
+		details := rejection.details
 		for _, sub := range details.SubProblems {
 			add(sub.Identifier.Value)
 		}
@@ -149,28 +166,61 @@ func parseRateLimited(err error) (acmeRateLimit, bool) {
 			add(match[1])
 		}
 
-		if match := retryAfterPattern.FindStringSubmatch(details.Detail); match != nil {
-			for _, layout := range retryAfterLayouts {
-				if parsed, err := time.Parse(layout, match[1]); err == nil {
-					if parsed.After(limit.retryAfter) {
-						limit.retryAfter = parsed
-					}
-					break
-				}
-			}
+		retryAt, ok := parseRetryAfterHeader(rejection.retryAfter, now)
+		if !ok {
+			retryAt = retryAfterFromDetail(details.Detail)
+		}
+		if retryAt.After(limit.retryAfter) {
+			limit.retryAfter = retryAt
 		}
 	}
 
 	return limit, true
 }
 
+// parseRetryAfterHeader reads a Retry-After value in either form RFC 9110
+// §10.2.3 allows: delta-seconds (a non-negative integer) or an HTTP-date.
+func parseRetryAfterHeader(value string, now time.Time) (time.Time, bool) {
+	value = strings.TrimSpace(value)
+	if value == "" {
+		return time.Time{}, false
+	}
+	if seconds, err := strconv.ParseUint(value, 10, 32); err == nil {
+		return now.Add(time.Duration(seconds) * time.Second), true
+	}
+	if at, err := http.ParseTime(value); err == nil {
+		return at, true
+	}
+	return time.Time{}, false
+}
+
+// retryAfterFromDetail extracts the retry time Boulder embeds in a problem's
+// detail text, or zero when there is none it can read.
+func retryAfterFromDetail(detail string) time.Time {
+	match := retryAfterPattern.FindStringSubmatch(detail)
+	if match == nil {
+		return time.Time{}
+	}
+	for _, layout := range retryAfterLayouts {
+		if parsed, err := time.Parse(layout, match[1]); err == nil {
+			return parsed
+		}
+	}
+	return time.Time{}
+}
+
 // rateLimitedProblems walks an error tree for rateLimited problems. Single
 // wraps are followed down; at a multi-error node (lego's per-domain failure
 // sets, errors.Join) every branch must be a rate limit, so the answer does
 // not depend on which member lego's map iteration happens to put first.
-func rateLimitedProblems(err error) ([]*acme.ProblemDetails, bool) {
+func rateLimitedProblems(err error) ([]rateLimitRejection, bool) {
+	if limited, ok := err.(*acme.RateLimitedError); ok {
+		rejection := rateLimitRejection{details: limited.ProblemDetails, retryAfter: limited.RetryAfter}
+		return []rateLimitRejection{rejection}, limited.Type == acmeRateLimitedProblem
+	}
+
 	if details, ok := err.(*acme.ProblemDetails); ok {
-		return []*acme.ProblemDetails{details}, details.Type == acmeRateLimitedProblem
+		return []rateLimitRejection{{details: details}}, details.Type == acmeRateLimitedProblem
 	}
 
 	if multi, ok := err.(interface{ Unwrap() []error }); ok {
@@ -178,7 +228,7 @@ func rateLimitedProblems(err error) ([]*acme.ProblemDetails, bool) {
 		if len(branches) == 0 {
 			return nil, false
 		}
-		problems := []*acme.ProblemDetails{}
+		problems := []rateLimitRejection{}
 		for _, branch := range branches {
 			found, ok := rateLimitedProblems(branch)
 			if !ok {
@@ -235,20 +285,66 @@ func rateLimitedDomains(limit acmeRateLimit, domains []string) []string {
 	return failed
 }
 
-// failedDomainsFromError matches lego's per-domain error lines
-// ("<domain>: <cause>") against the attempted domains.
+// failedDomainsFromError names the attempted domains a failed order blames:
+// lego's per-domain error lines, in both of its shapes, and the identifiers
+// of RFC 8555 subproblems anywhere in the error tree (a new-order rejection
+// naming the identifier it refuses).
+//
+// The finalize stage (certificate.obtainError) prints "<domain>: <cause>";
+// the challenge stage (resolver.obtainError), where DNS-01 and HTTP-01
+// validation fails, prints "[<domain>] <cause>". That set is a map whose
+// Unwrap returns the causes without their domains, so its text is the only
+// place the domain survives.
 func failedDomainsFromError(err error, domains []string) []string {
 	lines := strings.Split(err.Error(), "\n")
+	for idx, line := range lines {
+		lines[idx] = strings.TrimSpace(line)
+	}
+	identifiers := subproblemIdentifiers(err)
 
 	failed := []string{}
 	for _, domain := range domains {
-		prefix := domain + ": "
-		for _, line := range lines {
-			if strings.HasPrefix(strings.TrimSpace(line), prefix) {
-				failed = append(failed, domain)
-				break
-			}
+		if blamedByLine(lines, domain) || slices.ContainsFunc(identifiers, func(identifier string) bool {
+			return domain == identifier || domain == "*."+identifier
+		}) {
+			failed = append(failed, domain)
 		}
 	}
 	return failed
+}
+
+// blamedByLine reports whether a per-domain failure line, in either of lego's
+// shapes, starts with the domain.
+func blamedByLine(lines []string, domain string) bool {
+	finalize, challenge := domain+": ", "["+domain+"] "
+	for _, line := range lines {
+		if strings.HasPrefix(line, finalize) || strings.HasPrefix(line, challenge) {
+			return true
+		}
+	}
+	return false
+}
+
+// subproblemIdentifiers collects the identifier of every subproblem in an
+// error tree, following single wraps and every branch of a multi-error.
+func subproblemIdentifiers(err error) []string {
+	switch node := err.(type) {
+	case nil:
+		return nil
+	case *acme.ProblemDetails:
+		identifiers := []string{}
+		for _, sub := range node.SubProblems {
+			if sub.Identifier.Value != "" {
+				identifiers = append(identifiers, sub.Identifier.Value)
+			}
+		}
+		return identifiers
+	case interface{ Unwrap() []error }:
+		identifiers := []string{}
+		for _, branch := range node.Unwrap() {
+			identifiers = append(identifiers, subproblemIdentifiers(branch)...)
+		}
+		return identifiers
+	}
+	return subproblemIdentifiers(errors.Unwrap(err))
 }

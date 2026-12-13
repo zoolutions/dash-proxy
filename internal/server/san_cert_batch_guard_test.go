@@ -349,6 +349,72 @@ func TestBatchGuard_QuarantinesCulpritsAndRestoresSurvivorsOnFailure(t *testing.
 	assert.NotContains(t, pending, "bad.example.com")
 }
 
+func TestBatchGuard_ChallengeStageFailureAttribution(t *testing.T) {
+	cause := errors.New("acme: error: 403 :: urn:ietf:params:acme:error:unauthorized :: Invalid response")
+	// Probes before the order pass, so both hosts reach it; failsAfterOrder
+	// names the host the attribution probe, after the order, reports broken.
+	tests := []struct {
+		name            string
+		failure         challengeStageError
+		failsAfterOrder string
+		quarantined     []string
+		pending         []string
+	}{
+		{
+			name:            "a challenge-stage line naming one member quarantines only it, unprobed",
+			failure:         challengeStageError{"bad.example.com": cause},
+			failsAfterOrder: "app.example.com",
+			quarantined:     []string{"bad.example.com"},
+			pending:         []string{"app.example.com"},
+		},
+		{
+			name:            "a set naming the whole order is a shared cause: the probe decides",
+			failure:         challengeStageError{"app.example.com": cause, "bad.example.com": cause},
+			failsAfterOrder: "bad.example.com",
+			quarantined:     []string{"bad.example.com"},
+			pending:         []string{"app.example.com"},
+		},
+		{
+			name:    "a set naming the whole order with every probe passing quarantines nothing",
+			failure: challengeStageError{"app.example.com": cause, "bad.example.com": cause},
+			pending: []string{"app.example.com", "bad.example.com"},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			ordered := false
+			obtainer := &fakeObtainer{respond: func(request certificate.ObtainRequest) (*certificate.Resource, error) {
+				require.ElementsMatch(t, []string{"app.example.com", "bad.example.com"}, request.Domains)
+				ordered = true
+				return nil, tt.failure
+			}}
+			manager, quarantine := testGuardedManager(t, obtainer)
+			manager.SetIssuanceGuard(func(domain string) error {
+				if ordered && domain == tt.failsAfterOrder {
+					return errors.New("does not route here")
+				}
+				return nil
+			}, quarantine, nil)
+
+			require.NoError(t, manager.RegisterDomain("app.example.com", "service1"))
+			require.NoError(t, manager.RegisterDomain("bad.example.com", "service1"))
+
+			_, err := manager.provisionCertificate(context.Background(), "app.example.com")
+			require.Error(t, err)
+
+			assert.Equal(t, len(tt.quarantined), quarantine.Len())
+			for _, domain := range tt.quarantined {
+				assert.True(t, quarantine.IsQuarantined(domain), "%s should be quarantined", domain)
+			}
+			pending := pendingDomainsOf(manager)
+			for _, domain := range tt.pending {
+				assert.Contains(t, pending, domain)
+			}
+		})
+	}
+}
+
 func TestBatchGuard_UnattributableFailureRestoresEverythingUnquarantined(t *testing.T) {
 	obtainer := &fakeObtainer{respond: func(request certificate.ObtainRequest) (*certificate.Resource, error) {
 		return nil, errors.New("acme: internal error")

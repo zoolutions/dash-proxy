@@ -3,6 +3,8 @@ package server
 import (
 	"errors"
 	"fmt"
+	"sort"
+	"strings"
 	"testing"
 	"time"
 
@@ -34,6 +36,15 @@ func TestIdentifyFailedDomains(t *testing.T) {
 			domains:   domains,
 			preflight: failB,
 			expected:  []string{"a.example.com"},
+		},
+		{
+			name: "challenge-stage failure lines take precedence over probing",
+			err: challengeStageError(map[string]error{
+				"b.example.com": errors.New("acme: error: 403 :: urn:ietf:params:acme:error:unauthorized :: Invalid response"),
+			}),
+			domains:   domains,
+			preflight: failAll,
+			expected:  []string{"b.example.com"},
 		},
 		{
 			name:      "probe names the culprit when the error does not",
@@ -71,6 +82,175 @@ func TestIdentifyFailedDomains(t *testing.T) {
 	}
 }
 
+// challengeStageError reproduces lego's challenge-stage failure set
+// (challenge/resolver/errors.go, obtainError): one "[<domain>] <cause>" line
+// per failed authorization, sorted, and an Unwrap that returns the causes
+// without their domains. The type is unexported, so the shape is copied.
+type challengeStageError map[string]error
+
+func (e challengeStageError) Error() string {
+	domains := make([]string, 0, len(e))
+	for domain := range e {
+		domains = append(domains, domain)
+	}
+	sort.Strings(domains)
+
+	var b strings.Builder
+	b.WriteString("error: one or more domains had a problem:\n")
+	for _, domain := range domains {
+		fmt.Fprintf(&b, "[%s] %s\n", domain, e[domain])
+	}
+	return b.String()
+}
+
+func (e challengeStageError) Unwrap() []error {
+	causes := make([]error, 0, len(e))
+	for _, cause := range e {
+		causes = append(causes, cause)
+	}
+	return causes
+}
+
+func TestFailedDomainsFromError(t *testing.T) {
+	domains := []string{"a.example.com", "b.example.com", "*.example.com"}
+	unauthorized := &acme.ProblemDetails{
+		Type:       "urn:ietf:params:acme:error:unauthorized",
+		Detail:     "Invalid response from http://b.example.com/.well-known/acme-challenge/x: 404",
+		HTTPStatus: 403,
+	}
+
+	tests := []struct {
+		name     string
+		err      error
+		domains  []string
+		expected []string
+	}{
+		{
+			name:     "finalize-stage line",
+			err:      errors.New("error: one or more domains had a problem:\na.example.com: acme: dns problem"),
+			domains:  domains,
+			expected: []string{"a.example.com"},
+		},
+		{
+			name: "challenge-stage HTTP-01 validation failure",
+			err: challengeStageError{
+				"b.example.com": fmt.Errorf("invalid challenge: %w", unauthorized),
+			},
+			domains:  domains,
+			expected: []string{"b.example.com"},
+		},
+		{
+			name: "challenge-stage cause that repeats the domain prefix",
+			err: challengeStageError{
+				"a.example.com": errors.New("[a.example.com] acme: could not determine solvers"),
+			},
+			domains:  domains,
+			expected: []string{"a.example.com"},
+		},
+		{
+			name: "challenge-stage wildcard authorization",
+			err: challengeStageError{
+				"*.example.com": errors.New("[*.example.com] acme: error presenting token: no TXT record"),
+			},
+			domains:  domains,
+			expected: []string{"*.example.com"},
+		},
+		{
+			name: "challenge-stage set naming several members",
+			err: challengeStageError{
+				"a.example.com": errors.New("acme: error: 400 :: urn:ietf:params:acme:error:dns :: NXDOMAIN"),
+				"b.example.com": fmt.Errorf("invalid challenge: %w", unauthorized),
+			},
+			domains:  domains,
+			expected: []string{"a.example.com", "b.example.com"},
+		},
+		{
+			name: "challenge-stage set wrapped the way obtainCertificateAt wraps",
+			err: fmt.Errorf("DNS-01 issuance failed for %v: %w", domains, challengeStageError{
+				"b.example.com": errors.New("acme: error presenting token: provider refused"),
+			}),
+			domains:  domains,
+			expected: []string{"b.example.com"},
+		},
+		{
+			name: "a bracketed name must match a member exactly",
+			err: challengeStageError{
+				"xa.example.com": errors.New("acme: error presenting token"),
+			},
+			domains:  domains,
+			expected: []string{},
+		},
+		{
+			name:     "a bracketed name mid-line is not a failure line",
+			err:      errors.New("acme: error: 500 :: retrying [a.example.com] later"),
+			domains:  domains,
+			expected: []string{},
+		},
+		{
+			name: "new-order rejection names the member in a subproblem",
+			err: fmt.Errorf("acme: error creating order: %w", &acme.ProblemDetails{
+				Type:       "urn:ietf:params:acme:error:rejectedIdentifier",
+				Detail:     "Error creating new order :: Cannot issue for one identifier",
+				HTTPStatus: 400,
+				SubProblems: []acme.SubProblem{{
+					Type:       "urn:ietf:params:acme:error:rejectedIdentifier",
+					Detail:     "Domain name is on a blocklist",
+					Identifier: acme.Identifier{Type: "dns", Value: "b.example.com"},
+				}},
+			}),
+			domains:  domains,
+			expected: []string{"b.example.com"},
+		},
+		{
+			name: "subproblem naming a wildcard's base matches the wildcard member",
+			err: &acme.ProblemDetails{
+				Type:       "urn:ietf:params:acme:error:rejectedIdentifier",
+				HTTPStatus: 400,
+				SubProblems: []acme.SubProblem{{
+					Identifier: acme.Identifier{Type: "dns", Value: "example.com"},
+				}},
+			},
+			domains:  []string{"*.example.com", "a.example.com"},
+			expected: []string{"*.example.com"},
+		},
+		{
+			name: "subproblems inside a per-domain set are found",
+			err: errors.Join(
+				errors.New("dial tcp: i/o timeout"),
+				&acme.ProblemDetails{
+					Type:        "urn:ietf:params:acme:error:malformed",
+					HTTPStatus:  400,
+					SubProblems: []acme.SubProblem{{Identifier: acme.Identifier{Type: "dns", Value: "a.example.com"}}},
+				},
+			),
+			domains:  domains,
+			expected: []string{"a.example.com"},
+		},
+		{
+			name: "subproblem naming a host outside the order blames nothing",
+			err: &acme.ProblemDetails{
+				Type:        "urn:ietf:params:acme:error:rejectedIdentifier",
+				HTTPStatus:  400,
+				SubProblems: []acme.SubProblem{{Identifier: acme.Identifier{Type: "dns", Value: "unrelated.net"}}},
+			},
+			domains:  domains,
+			expected: []string{},
+		},
+		{
+			name:     "an error naming nothing",
+			err:      errors.New("acme: internal error"),
+			domains:  domains,
+			expected: []string{},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			assert.Equal(t, tt.expected, failedDomainsFromError(tt.err, tt.domains))
+		})
+	}
+}
+
 // rateLimitedProblem builds the error an ACME server returns when it rejects
 // new-order with urn:ietf:params:acme:error:rateLimited.
 func rateLimitedProblem(detail string) *acme.ProblemDetails {
@@ -87,8 +267,16 @@ type emptyMultiError struct{}
 func (emptyMultiError) Error() string   { return "no members" }
 func (emptyMultiError) Unwrap() []error { return nil }
 
+// rateLimitedResponse builds the error lego returns for a 429 rateLimited
+// response, carrying the response's Retry-After header.
+func rateLimitedResponse(detail, retryAfter string) *acme.RateLimitedError {
+	return &acme.RateLimitedError{ProblemDetails: rateLimitedProblem(detail), RetryAfter: retryAfter}
+}
+
 func TestParseRateLimited(t *testing.T) {
 	boulderUTC := time.Date(2026, 8, 21, 6, 0, 0, 0, time.UTC)
+	now := time.Date(2026, 8, 21, 5, 0, 0, 0, time.UTC)
+	textRetry := `too many failed authorizations (5) for "example.com", retry after 2026-08-21 06:00:00 UTC: see docs`
 
 	tests := []struct {
 		name        string
@@ -147,14 +335,77 @@ func TestParseRateLimited(t *testing.T) {
 			retryAfter:  boulderUTC,
 		},
 		{
-			name: "lego's RateLimitedError wrapper still parses",
-			err: &acme.RateLimitedError{
-				ProblemDetails: rateLimitedProblem(`too many failed authorizations (5) for "example.com", retry after 2026-08-21 06:00:00 UTC: see docs`),
-				RetryAfter:     "3600",
-			},
+			name:        "delta-seconds Retry-After header wins over the detail text",
+			err:         rateLimitedResponse(textRetry, "7200"),
+			ok:          true,
+			identifiers: []string{"example.com"},
+			retryAfter:  now.Add(2 * time.Hour),
+		},
+		{
+			name:        "HTTP-date Retry-After header wins over the detail text",
+			err:         rateLimitedResponse(textRetry, "Fri, 21 Aug 2026 08:30:00 GMT"),
+			ok:          true,
+			identifiers: []string{"example.com"},
+			retryAfter:  time.Date(2026, 8, 21, 8, 30, 0, 0, time.UTC),
+		},
+		{
+			name:        "Retry-After header alone sets the retry time",
+			err:         rateLimitedResponse(`too many new orders recently: see docs`, "60"),
+			ok:          true,
+			identifiers: nil,
+			retryAfter:  now.Add(time.Minute),
+		},
+		{
+			name:        "Retry-After header wrapped the way obtainCertificateAt wraps",
+			err:         fmt.Errorf("DNS-01 issuance failed for %v: %w", []string{"example.com"}, rateLimitedResponse(textRetry, "7200")),
+			ok:          true,
+			identifiers: []string{"example.com"},
+			retryAfter:  now.Add(2 * time.Hour),
+		},
+		{
+			name:        "malformed Retry-After header falls back to the detail text",
+			err:         rateLimitedResponse(textRetry, "soon"),
 			ok:          true,
 			identifiers: []string{"example.com"},
 			retryAfter:  boulderUTC,
+		},
+		{
+			name:        "negative delta-seconds is malformed and falls back to the detail text",
+			err:         rateLimitedResponse(textRetry, "-30"),
+			ok:          true,
+			identifiers: []string{"example.com"},
+			retryAfter:  boulderUTC,
+		},
+		{
+			name:        "malformed Retry-After header and no detail time leave no retry time",
+			err:         rateLimitedResponse(`too many new orders recently: see docs`, "soon"),
+			ok:          true,
+			identifiers: nil,
+		},
+		{
+			name:        "empty Retry-After header falls back to the detail text",
+			err:         rateLimitedResponse(textRetry, ""),
+			ok:          true,
+			identifiers: []string{"example.com"},
+			retryAfter:  boulderUTC,
+		},
+		{
+			name: "the latest retry wins across a header member and a text member",
+			err: errors.Join(
+				rateLimitedResponse(`too many failed authorizations (5) for "a.example.com": see docs`, "10800"),
+				rateLimitedProblem(`too many failed authorizations (5) for "b.example.com", retry after 2026-08-21 07:00:00 UTC: see docs`),
+			),
+			ok:          true,
+			identifiers: []string{"a.example.com", "b.example.com"},
+			retryAfter:  now.Add(3 * time.Hour),
+		},
+		{
+			name: "a header member beside another problem type is not a rate limit",
+			err: errors.Join(
+				rateLimitedResponse(textRetry, "60"),
+				&acme.ProblemDetails{Type: "urn:ietf:params:acme:error:dns", Detail: "NXDOMAIN", HTTPStatus: 400},
+			),
+			ok: false,
 		},
 		{
 			name: "per-domain failures that are all rate limits merge their names and take the latest retry",
@@ -232,7 +483,7 @@ func TestParseRateLimited(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			limit, ok := parseRateLimited(tt.err)
+			limit, ok := parseRateLimitedAt(tt.err, now)
 			assert.Equal(t, tt.ok, ok)
 			if !tt.ok {
 				return

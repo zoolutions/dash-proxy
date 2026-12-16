@@ -2,6 +2,7 @@ package server
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -300,7 +301,10 @@ func compileDenyRules(rules []DenyRule) (*hostDenyRules, error) {
 // hosts naming different combinations of large rules would multiply the
 // networks into hundreds of megabytes. So unions draw on a budget of
 // MaxDenyRulesNetworks ranges; once it is spent, a combination keeps the list
-// of its rules' sets and a lookup searches each.
+// of its rules' sets and a lookup searches each. The budget goes to the
+// combinations of the most rules first, since a fallback costs them the most
+// searches per request; and a single combination always fits, because no
+// union can exceed the networks the document lists.
 func compileHostSets(hostRules map[string][]int, networks [][]netip.Prefix) map[string][]*networkSet {
 	ruleSets := make([]*networkSet, len(networks))
 	ruleSet := func(i int) *networkSet {
@@ -310,17 +314,26 @@ func compileHostSets(hostRules map[string][]int, networks [][]netip.Prefix) map[
 		return ruleSets[i]
 	}
 
-	// Group hosts by the combination of rules naming them, walked in a fixed
-	// order so every proxy in a fleet spends the budget the same way.
+	// Group hosts by the combination of rules naming them, walked most rules
+	// first, then in a fixed order so every proxy in a fleet spends the budget
+	// the same way.
 	combinations := map[string][]int{}
 	for _, indexes := range hostRules {
 		combinations[denyRuleSetKey(indexes)] = indexes
 	}
 
+	keys := slices.Collect(maps.Keys(combinations))
+	slices.SortFunc(keys, func(a, b string) int {
+		if c := cmp.Compare(len(combinations[b]), len(combinations[a])); c != 0 {
+			return c
+		}
+		return strings.Compare(a, b)
+	})
+
 	budget := MaxDenyRulesNetworks
 	setsByKey := make(map[string][]*networkSet, len(combinations))
 
-	for _, key := range slices.Sorted(maps.Keys(combinations)) {
+	for _, key := range keys {
 		indexes := combinations[key]
 
 		sets := make([]*networkSet, 0, len(indexes))

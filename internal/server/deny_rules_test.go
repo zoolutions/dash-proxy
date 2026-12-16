@@ -371,3 +371,37 @@ func testCompiledRanges(rules *hostDenyRules) int {
 
 	return total
 }
+
+// The union budget goes first to the hosts named by the most rules: they are
+// the ones a fallback would cost the most searches per request.
+func TestCompileDenyRules_UnionBudgetFavoursTheMostRules(t *testing.T) {
+	big := func(first byte) []string {
+		networks := make([]string, 45_000)
+		for j := range networks {
+			networks[j] = netip.AddrFrom4([4]byte{first, byte(j >> 8), byte(j), 0}).String()
+		}
+		return networks
+	}
+
+	rules := []DenyRule{
+		{Hosts: []string{"pair.example", "many.example"}, Networks: big(1)},
+		{Hosts: []string{"pair.example"}, Networks: big(2)},
+	}
+	for i := range 19 {
+		rules = append(rules, DenyRule{
+			Hosts:    []string{"many.example"},
+			Networks: []string{netip.AddrFrom4([4]byte{3, 0, byte(i), 0}).String()},
+		})
+	}
+
+	compiled, err := compileDenyRules(rules)
+	require.NoError(t, err)
+
+	assert.Len(t, compiled.byHost["many.example"], 1, "20 rules: one union, one search")
+	assert.Len(t, compiled.byHost["pair.example"], 2, "the budget is spent: two searches")
+
+	assert.True(t, compiled.denies(netip.MustParseAddr("3.0.18.0"), "many.example"))
+	assert.True(t, compiled.denies(netip.MustParseAddr("1.0.5.0"), "many.example"))
+	assert.False(t, compiled.denies(netip.MustParseAddr("2.0.5.0"), "many.example"))
+	assert.True(t, compiled.denies(netip.MustParseAddr("2.0.5.0"), "pair.example"))
+}

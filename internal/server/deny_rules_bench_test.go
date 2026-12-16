@@ -37,6 +37,53 @@ func BenchmarkDenyRules_Request(b *testing.B) {
 	}
 }
 
+// BenchmarkDenyRules_RuleSetsFallback is a host that kept the list of its
+// rules' sets because the union budget was spent: 50 rules of 2,000 networks,
+// 1,000 hosts each named by 25 of them. Its lookup is one search per rule.
+func BenchmarkDenyRules_RuleSetsFallback(b *testing.B) {
+	rng := rand.New(rand.NewPCG(161, 1))
+	rules := make([]DenyRule, 50)
+	for i := range rules {
+		networks := make([]string, 2_000)
+		for j := range networks {
+			networks[j] = netip.AddrFrom4([4]byte{byte(1 + i), byte(j >> 8), byte(j), 0}).String()
+		}
+		rules[i].Networks = networks
+	}
+	for h := range 1_000 {
+		host := fmt.Sprintf("tenant-%d.example", h)
+		for _, i := range rng.Perm(len(rules))[:25] {
+			rules[i].Hosts = append(rules[i].Hosts, host)
+		}
+	}
+
+	list, err := newDenyList(nil, nil, rules, nil, "")
+	if err != nil {
+		b.Fatal(err)
+	}
+
+	host := ""
+	for name, sets := range list.networks.byHost {
+		if len(sets) == 25 {
+			host = name
+			break
+		}
+	}
+	if host == "" {
+		b.Fatal("no host kept its rules' sets")
+	}
+
+	req := testRequestFrom("198.18.0.1:44321")
+	req.Host = host
+
+	b.ReportAllocs()
+	for b.Loop() {
+		if list.deniesNetwork(list.clientAddr(req), req.Host) {
+			b.Fatal("the benchmark client must not be denied")
+		}
+	}
+}
+
 // BenchmarkDenyRules_LinearScanBaseline is what the same list costs through
 // containsAddr, the --deny-ip matcher, for comparison.
 func BenchmarkDenyRules_LinearScanBaseline(b *testing.B) {

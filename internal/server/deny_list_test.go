@@ -43,7 +43,7 @@ func TestDenyList_ParseErrors(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			_, err := newDenyList(tt.denyIPs, tt.denyUserAgents, nil, "")
+			_, err := newDenyList(tt.denyIPs, tt.denyUserAgents, nil, nil, "")
 
 			require.ErrorIs(t, err, ErrServiceOptionsInvalid)
 			require.ErrorContains(t, err, tt.expectedError)
@@ -52,7 +52,7 @@ func TestDenyList_ParseErrors(t *testing.T) {
 }
 
 func TestDenyList_DeniesAddr(t *testing.T) {
-	list, err := newDenyList([]string{"203.0.113.0/24", "198.51.100.7", "2001:db8::1"}, nil, nil, "")
+	list, err := newDenyList([]string{"203.0.113.0/24", "198.51.100.7", "2001:db8::1"}, nil, nil, nil, "")
 	require.NoError(t, err)
 
 	tests := []struct {
@@ -79,14 +79,14 @@ func TestDenyList_DeniesAddr(t *testing.T) {
 func TestDenyList_ZeroAddrMatchesNothing(t *testing.T) {
 	// A deny names exactly what the operator wrote; an unresolvable client is
 	// not any of those things. The allow list still refuses it when one is set.
-	list, err := newDenyList([]string{"0.0.0.0/0", "::/0"}, nil, nil, "")
+	list, err := newDenyList([]string{"0.0.0.0/0", "::/0"}, nil, nil, nil, "")
 	require.NoError(t, err)
 
 	assert.False(t, list.deniesAddr(parseHostAddr("not-an-address")))
 }
 
 func TestDenyList_DeniesUserAgent(t *testing.T) {
-	list, err := newDenyList(nil, []string{`BadBot/.*`, `^$`, `(?i)evilcrawler`}, nil, "")
+	list, err := newDenyList(nil, []string{`BadBot/.*`, `^$`, `(?i)evilcrawler`}, nil, nil, "")
 	require.NoError(t, err)
 
 	tests := []struct {
@@ -111,7 +111,7 @@ func TestDenyList_DeniesUserAgent(t *testing.T) {
 
 func TestDenyList_MissingUserAgentIsNotACrime(t *testing.T) {
 	// .* matches the empty string, but absence only matches an explicit ^$.
-	list, err := newDenyList(nil, []string{`.*`}, nil, "")
+	list, err := newDenyList(nil, []string{`.*`}, nil, nil, "")
 	require.NoError(t, err)
 
 	assert.False(t, list.deniesUserAgent(""))
@@ -152,6 +152,28 @@ func TestDenyList_ValidateDeny(t *testing.T) {
 			expectedError: "deny-ip",
 		},
 		{
+			name:    "deny-rules-file alone is valid",
+			options: ServiceOptions{DenyRules: []DenyRule{{Networks: []string{"203.0.113.0/24"}}}},
+		},
+		{
+			name:    "deny-rules-file justifies trusted-proxy on its own",
+			options: ServiceOptions{DenyRules: []DenyRule{{Networks: []string{"203.0.113.0/24"}}}, TrustedProxies: []string{"10.0.0.0/8"}},
+		},
+		{
+			name:          "deny-rules-file with client-ip-header requires trusted-proxy",
+			options:       ServiceOptions{DenyRules: []DenyRule{{Networks: []string{"203.0.113.0/24"}}}, ClientIPHeader: "CF-Connecting-IP"},
+			expectedError: "requires trusted-proxy",
+		},
+		{
+			name:    "deny-rules-file with client-ip-header and trusted-proxy is valid",
+			options: ServiceOptions{DenyRules: []DenyRule{{Networks: []string{"203.0.113.0/24"}}}, ClientIPHeader: "CF-Connecting-IP", TrustedProxies: []string{"10.0.0.0/8"}},
+		},
+		{
+			name:          "invalid deny-rules-file entry",
+			options:       ServiceOptions{DenyRules: []DenyRule{{Networks: []string{"not-an-ip"}}}},
+			expectedError: "deny-rules-file: rules[0].networks[0]",
+		},
+		{
 			name:          "invalid deny-user-agent entry",
 			options:       ServiceOptions{DenyUserAgents: []string{"("}},
 			expectedError: "deny-user-agent",
@@ -188,6 +210,12 @@ func TestDenyList_ValidateDenyHealthCheck(t *testing.T) {
 		{
 			name:        "deny-user-agent with a root health check path",
 			options:     ServiceOptions{DenyUserAgents: []string{`BadBot/.*`}},
+			path:        "/",
+			expectError: true,
+		},
+		{
+			name:        "deny-rules-file with a root health check path",
+			options:     ServiceOptions{DenyRules: []DenyRule{{Networks: []string{"203.0.113.0/24"}}}},
 			path:        "/",
 			expectError: true,
 		},

@@ -21,7 +21,7 @@ func testDeniedService(t *testing.T, options ServiceOptions, handler http.Handle
 	router := testRouter(t)
 	_, target := testBackendWithHandler(t, handler)
 
-	if options.DenyIPs == nil && options.DenyUserAgents == nil {
+	if options.DenyIPs == nil && options.DenyUserAgents == nil && options.DenyRules == nil {
 		options.DenyIPs = []string{"203.0.113.0/24"}
 	}
 
@@ -305,6 +305,7 @@ func TestDenyListService_StateWrittenBeforeTheOptionStaysOpen(t *testing.T) {
 	// An upgrade must never start refusing traffic an older proxy served.
 	assert.Empty(t, service.options.DenyIPs)
 	assert.Empty(t, service.options.DenyUserAgents)
+	assert.Empty(t, service.options.DenyRules)
 	assert.Nil(t, service.denyRules)
 }
 

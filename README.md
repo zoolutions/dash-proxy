@@ -438,12 +438,73 @@ Things worth knowing:
 * **The health check path stays open**, and deploying deny rules with a health
   check path of `/` is rejected, same as `--allow-ip`.
 * **Denials are counted** in the `kamal_proxy_denials_total` metric, labeled by
-  service and rule kind (`ip`, `user_agent`), and logged rate-limited per
-  service.
+  service and rule kind (`ip`, `network`, `user_agent`, and `unreadable` when
+  stored rules can no longer be read, which refuses every request but the
+  health check and the proxy's own probes until the service is redeployed), and
+  logged rate-limited per service.
 * **Redeploying without the flags removes the block.** Rules live in the
   service's deploy options like every other knob.
 
 If you use `--error-pages`, add a `403.html` to that directory.
+
+#### Deny rules per host, from a file
+
+`--deny-ip` refuses a network on every host of the service, and each entry
+travels on the command line. A service fronting many tenant hosts that needs
+to refuse hundreds or thousands of networks, some of them on some hosts only,
+puts them in a file instead:
+
+    dash-proxy deploy service1 --target web-1:3000 --deny-rules-file /home/dash-proxy/.apps-config/service1/deny_rules.json
+
+```json
+{
+  "rules": [
+    { "hosts": ["shop.example", "www.shop.example"], "networks": ["203.0.113.0/24", "2001:db8:1::/48"] },
+    { "networks": ["198.51.100.7"] }
+  ]
+}
+```
+
+A request is refused when a rule without `hosts` contains its client address,
+or a rule naming its host does. Here `203.0.113.9` gets a `403` on
+`shop.example` and is served on every other host, and `198.51.100.7` is
+refused everywhere.
+
+The document is strict, because a mistake in it should fail the deploy rather
+than widen a rule:
+
+* `rules` is required; `{"rules": []}` means no rules.
+* `networks` is required and non-empty. Entries take the `--deny-ip` grammar:
+  an address or a CIDR range, IPv4 or IPv6. A default route (`0.0.0.0/0`,
+  `::/0`) is an error.
+* `hosts` is optional: left out, the rule covers every host the service serves.
+  Present, it must name at least one host — `"hosts": []` is an error, so a
+  list emptied by a bug never becomes "every host".
+* Hosts are exact names of at least two labels (`shop.example`, not
+  `localhost`), compared case-insensitively and without the request's port or
+  a trailing dot. No wildcards. The name matched is the `Host` the proxy
+  receives: a front proxy that rewrites it and passes the tenant in
+  `X-Forwarded-Host` leaves host-scoped rules unmatched, while rules without
+  `hosts` still apply.
+* An unknown key, at the top level or in a rule, is an error: a misspelt
+  `hosts` would otherwise apply its networks to every host.
+* At most 10 MB, 100,000 hosts and 100,000 networks across all rules.
+
+Any error fails the deploy and names the file; an error in a rule also names
+the rule and the entry (`rules[1].hosts[0]`). The service keeps serving what it
+had.
+
+`deploy` reads the file and sends the rules with the rest of the service's
+options, so the file only has to exist while the deploy runs; a restart restores
+the rules from the proxy's state like every other option. Redeploying without
+the flag removes them. The rules are checked after `--deny-ip` and before
+`--deny-user-agent`, with the same client resolution, exemptions and health
+check rule as `--deny-ip`. A lookup is a binary search, so its cost barely
+moves with the list's size. A host named by several rules usually gets one
+merged set, built for the hosts named by the most rules first while the merged
+sets stay within 100,000 networks; a host whose set would not fit searches each
+of its rules' sets in turn. Denials count under the `network` rule kind; the metric carries no host
+label, and the log line names the host.
 
 ### Rate limiting a service per client
 

@@ -438,8 +438,9 @@ Things worth knowing:
 * **The health check path stays open**, and deploying deny rules with a health
   check path of `/` is rejected, same as `--allow-ip`.
 * **Denials are counted** in the `kamal_proxy_denials_total` metric, labeled by
-  service and rule kind (`ip`, `network`, `user_agent`), and logged rate-limited
-  per service.
+  service and rule kind (`ip`, `network`, `user_agent`, and `unreadable` when
+  stored rules can no longer be read, which refuses every request until the
+  service is redeployed), and logged rate-limited per service.
 * **Redeploying without the flags removes the block.** Rules live in the
   service's deploy options like every other knob.
 

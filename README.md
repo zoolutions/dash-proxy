@@ -499,8 +499,9 @@ the flag removes them. The rules are checked after `--deny-ip` and before
 `--deny-user-agent`, with the same client resolution, exemptions and health
 check rule as `--deny-ip`. A lookup is a binary search, so its cost barely
 moves with the list's size. A host named by several rules usually gets one
-merged set; once the merged sets would pass 100,000 networks, the remaining
-hosts search each of their rules' sets in turn. Denials count under the `network` rule kind; the metric carries no host
+merged set, built for the hosts named by the most rules first while the merged
+sets stay within 100,000 networks; a host whose set would not fit searches each
+of its rules' sets in turn. Denials count under the `network` rule kind; the metric carries no host
 label, and the log line names the host.
 
 ### Rate limiting a service per client

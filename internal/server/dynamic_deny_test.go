@@ -342,16 +342,16 @@ func TestDynamicDenyManager_StateSurvivesARestart(t *testing.T) {
 	require.NoError(t, dm.applyPayload("service1", dm.sources["service1"], strings.NewReader(testDenySourcePayload)))
 	dm.Stop()
 
+	// Forget the first manager's gauges: the sizes below come from the restore.
+	tracker.mu.Lock()
+	tracker.denyRulesSizes = map[string][2]int{}
+	tracker.mu.Unlock()
+
 	dm2, resolver2 := testDynamicDenyManager(t, DynamicDenyConfig{StatePath: statePath})
 	dm2.ServiceDeployed("service1", ServiceOptions{DenySource: testDenySourceUnreachable})
 
 	assert.True(t, testDenies(resolver2.serviceForName("service1"), "203.0.113.9", "shop.example"))
 
-	// Restored before the metrics endpoint exists; PublishMetrics re-emits.
-	tracker.mu.Lock()
-	tracker.denyRulesSizes = map[string][2]int{}
-	tracker.mu.Unlock()
-	dm2.PublishMetrics()
 	hosts, networks := tracker.denyRulesSize("service1")
 	assert.Equal(t, 2, hosts)
 	assert.Equal(t, 3, networks)
@@ -567,7 +567,9 @@ func TestDynamicDenyManager_UnusableStateFiles(t *testing.T) {
 }
 
 // A redeploy that changes a service's source rewrites its state entry while
-// another service's poll may be saving the state file.
+// another service's poll may be saving the state file. The test calls
+// saveState directly rather than through a poll; -race catches the race, and
+// the assertions catch an entry lost or clobbered on the way.
 func TestDynamicDenyManager_RedeployWhileSavingDoesNotRace(t *testing.T) {
 	dm, _ := testDynamicDenyManager(t, DynamicDenyConfig{})
 	dm.ServiceDeployed("service1", ServiceOptions{DenySource: testDenySourceUnreachable + "/a"})
@@ -585,6 +587,15 @@ func TestDynamicDenyManager_RedeployWhileSavingDoesNotRace(t *testing.T) {
 		dm.ServiceDeployed("service1", ServiceOptions{DenySource: fmt.Sprintf("%s/%d", testDenySourceUnreachable, i)})
 	}
 	<-done
+
+	dm.mu.Lock()
+	state := dm.states["service1"]
+	dm.mu.Unlock()
+
+	require.NotNil(t, state)
+	assert.Equal(t, testDenySourceUnreachable+"/49", state.Source)
+	assert.NotEmpty(t, state.Rules, "a source change keeps the last good rules")
+	assert.Empty(t, state.ETag, "a source change drops the old source's ETag")
 }
 
 func TestServer_MountsTheDenyRefreshNudge(t *testing.T) {

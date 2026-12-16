@@ -516,9 +516,10 @@ the same document from an endpoint the proxy polls:
 
 `--deny-source` is a path, resolved against a healthy target of the service
 (the poll goes straight to it, so the rules can never refuse their own poll),
-or an absolute `http(s)://` URL. It is polled every `--deny-interval` (default
-5m, minimum 10s), with `ETag`/`If-None-Match` honored. The payload is the
-`--deny-rules-file` document, with the same grammar and limits:
+or an absolute `http(s)://` URL. It is polled about every `--deny-interval`
+(default 5m, minimum 10s; each wait is jittered by ±10%), with
+`ETag`/`If-None-Match` honored. The payload is the `--deny-rules-file`
+document, with the same grammar and limits:
 
 ```json
 {"rules": [{"hosts": ["shop.example", "store.example"], "networks": ["203.0.113.0/24"]}]}
@@ -1319,8 +1320,8 @@ dash-proxy deploy service1 --target web-1:3000 --tls \
   --tls-domains-source /api/v1/domains
 ```
 
-The source is polled every 5 minutes (`--tls-domains-interval` to change,
-minimum 10s), resolved against a healthy target of the service — or use an
+The source is polled about every 5 minutes (`--tls-domains-interval` to
+change, minimum 10s; each wait is jittered by ±10%), resolved against a healthy target of the service — or use an
 absolute `http(s)://` URL. `ETag`/`If-None-Match` are honored. The endpoint
 must return:
 

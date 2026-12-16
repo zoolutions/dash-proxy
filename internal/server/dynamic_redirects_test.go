@@ -498,7 +498,9 @@ func TestDynamicRedirectManager_EndToEndThroughRouter(t *testing.T) {
 }
 
 // A redeploy that changes a service's source rewrites its state entry while
-// another service's poll may be saving the state file.
+// another service's poll may be saving the state file. The test calls
+// saveState directly rather than through a poll; -race catches the race, and
+// the assertions catch an entry lost or clobbered on the way.
 func TestDynamicRedirectManager_RedeployWhileSavingDoesNotRace(t *testing.T) {
 	dm, _ := testDynamicRedirectManager(t, DynamicRedirectConfig{})
 	dm.ServiceDeployed("service1", ServiceOptions{RedirectsSource: "http://127.0.0.1:1/a"})
@@ -516,4 +518,13 @@ func TestDynamicRedirectManager_RedeployWhileSavingDoesNotRace(t *testing.T) {
 		dm.ServiceDeployed("service1", ServiceOptions{RedirectsSource: fmt.Sprintf("http://127.0.0.1:1/%d", i)})
 	}
 	<-done
+
+	dm.mu.Lock()
+	state := dm.states["service1"]
+	dm.mu.Unlock()
+
+	require.NotNil(t, state)
+	assert.Equal(t, "http://127.0.0.1:1/49", state.Source)
+	assert.NotEmpty(t, state.Hosts, "a source change keeps the last good map")
+	assert.Empty(t, state.ETag, "a source change drops the old source's ETag")
 }

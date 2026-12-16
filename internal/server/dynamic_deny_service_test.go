@@ -105,7 +105,7 @@ func TestDenySourceService_RefusesAClientMatchingTheFileOrTheSource(t *testing.T
 	assert.Equal(t, http.StatusForbidden, testAuthRequest(handler, testRequestToHost("203.0.113.9:44321", "shop.example", "/")).StatusCode)
 	assert.Equal(t, http.StatusOK, testAuthRequest(handler, testRequestToHost("192.0.2.1:44321", "shop.example", "/")).StatusCode)
 
-	assert.GreaterOrEqual(t, tracker.denialCount("service1", "network"), 3)
+	assert.Equal(t, 3, tracker.denialCount("service1", "network"))
 }
 
 func TestDenySourceService_RulesSurviveARestartWithTheSourceDown(t *testing.T) {

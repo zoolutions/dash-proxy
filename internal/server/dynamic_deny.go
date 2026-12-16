@@ -47,7 +47,6 @@ type DynamicDenyManager struct {
 	sources     map[string]*sourcePoller
 	hosts       map[string]string // service -> Host header for path-mode polls
 	states      map[string]*serviceDenyState
-	counts      map[string][2]int // service -> {hosts, networks} last installed
 	lastRefresh time.Time
 
 	// saveLock serializes state writes: concurrent polls share one temp file
@@ -62,7 +61,6 @@ func NewDynamicDenyManager(config DynamicDenyConfig, resolver serviceResolver) *
 		sources:  make(map[string]*sourcePoller),
 		hosts:    make(map[string]string),
 		states:   make(map[string]*serviceDenyState),
-		counts:   make(map[string][2]int),
 	}
 
 	dm.loadState()
@@ -174,7 +172,6 @@ func (dm *DynamicDenyManager) ServiceRemoved(name string) {
 	delete(dm.sources, name)
 	delete(dm.hosts, name)
 	delete(dm.states, name)
-	delete(dm.counts, name)
 	dm.mu.Unlock()
 
 	if source == nil && state == nil {
@@ -212,22 +209,6 @@ func (dm *DynamicDenyManager) HasSources() bool {
 	defer dm.mu.Unlock()
 
 	return len(dm.sources) > 0
-}
-
-// PublishMetrics re-emits the size gauges. Rules restored from state are
-// installed before the metrics endpoint exists, so run.go calls this once the
-// server is up.
-func (dm *DynamicDenyManager) PublishMetrics() {
-	dm.mu.Lock()
-	counts := make(map[string][2]int, len(dm.counts))
-	for service, count := range dm.counts {
-		counts[service] = count
-	}
-	dm.mu.Unlock()
-
-	for service, count := range counts {
-		metrics.Tracker.SetDynamicDenyRules(service, count[0], count[1])
-	}
 }
 
 // Private
@@ -279,7 +260,6 @@ func (dm *DynamicDenyManager) applyPayload(service string, from *sourcePoller, b
 		FetchedAt: time.Now(),
 		Source:    from.config.Source,
 	}
-	dm.counts[service] = [2]int{hosts, networks}
 	dm.mu.Unlock()
 
 	svc.SetDynamicDenyRules(compiled)
@@ -302,9 +282,6 @@ func (dm *DynamicDenyManager) install(service string, compiled *hostDenyRules) {
 	svc.SetDynamicDenyRules(compiled)
 
 	hosts, networks := compiled.sizes()
-	dm.mu.Lock()
-	dm.counts[service] = [2]int{hosts, networks}
-	dm.mu.Unlock()
 	metrics.Tracker.SetDynamicDenyRules(service, hosts, networks)
 }
 

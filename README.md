@@ -478,8 +478,12 @@ than widen a rule:
 * `hosts` is optional: left out, the rule covers every host the service serves.
   Present, it must name at least one host — `"hosts": []` is an error, so a
   list emptied by a bug never becomes "every host".
-* Hosts are exact names, compared case-insensitively and without the request's
-  port or a trailing dot. No wildcards.
+* Hosts are exact names of at least two labels (`shop.example`, not
+  `localhost`), compared case-insensitively and without the request's port or
+  a trailing dot. No wildcards. The name matched is the `Host` the proxy
+  receives: a front proxy that rewrites it and passes the tenant in
+  `X-Forwarded-Host` leaves host-scoped rules unmatched, while rules without
+  `hosts` still apply.
 * An unknown key, at the top level or in a rule, is an error: a misspelt
   `hosts` would otherwise apply its networks to every host.
 * At most 10 MB, 100,000 hosts and 100,000 networks across all rules.

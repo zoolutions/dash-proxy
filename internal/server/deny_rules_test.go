@@ -6,9 +6,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math/rand/v2"
 	"net/netip"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"testing/iotest"
@@ -240,11 +242,14 @@ func TestCompileDenyRules_HostsShareOneCompiledSet(t *testing.T) {
 	})
 	require.NoError(t, err)
 
-	assert.Same(t, rules.byHost["a.example"], rules.byHost["b.example"], "hosts of one rule share its set")
-	assert.NotSame(t, rules.byHost["a.example"], rules.byHost["c.example"], "a host of two rules gets their union")
-	assert.True(t, rules.byHost["c.example"].contains(netip.MustParseAddr("203.0.113.1")))
-	assert.True(t, rules.byHost["c.example"].contains(netip.MustParseAddr("198.51.100.1")))
-	assert.False(t, rules.byHost["d.example"].contains(netip.MustParseAddr("203.0.113.1")))
+	require.Len(t, rules.byHost["a.example"], 1)
+	assert.Same(t, rules.byHost["a.example"][0], rules.byHost["b.example"][0], "hosts of one rule share its set")
+
+	require.Len(t, rules.byHost["c.example"], 1, "a host of two rules gets their union")
+	assert.NotSame(t, rules.byHost["a.example"][0], rules.byHost["c.example"][0])
+	assert.True(t, rules.denies(netip.MustParseAddr("203.0.113.1"), "c.example"))
+	assert.True(t, rules.denies(netip.MustParseAddr("198.51.100.1"), "c.example"))
+	assert.False(t, rules.denies(netip.MustParseAddr("203.0.113.1"), "d.example"))
 	assert.Nil(t, rules.everyHost)
 
 	assert.Equal(t, 4, rules.ruleCount)
@@ -293,4 +298,76 @@ func testDenyNetworks(n int) []string {
 		networks[i] = fmt.Sprintf("10.%d.%d.%d", (i>>16)&0xff, (i>>8)&0xff, i&0xff)
 	}
 	return networks
+}
+
+// Hosts naming different combinations of rules must not each get a merged
+// copy of every network in their rules: within the document limits that
+// multiplies into hundreds of megabytes. What the proxy holds stays bounded
+// by the networks the document lists, whatever the combinations.
+func TestCompileDenyRules_CombinationsDoNotMultiplyMemory(t *testing.T) {
+	const ruleCount, networksPerRule, hostCount, rulesPerHost = 50, 2_000, 1_000, 25
+
+	rng := rand.New(rand.NewPCG(161, 1))
+	rules := make([]DenyRule, ruleCount)
+	for i := range rules {
+		networks := make([]string, networksPerRule)
+		for j := range networks {
+			// Addresses 256 apart: nothing merges, as in a real ASN export.
+			networks[j] = netip.AddrFrom4([4]byte{byte(1 + i), byte(j >> 8), byte(j), 0}).String()
+		}
+		rules[i].Networks = networks
+	}
+
+	named := make(map[string][]int, hostCount)
+	for h := range hostCount {
+		host := fmt.Sprintf("tenant-%d.example", h)
+		for _, i := range rng.Perm(ruleCount)[:rulesPerHost] {
+			rules[i].Hosts = append(rules[i].Hosts, host)
+			named[host] = append(named[host], i)
+		}
+	}
+
+	compiled, err := compileDenyRules(rules)
+	require.NoError(t, err)
+
+	assert.LessOrEqual(t, testCompiledRanges(compiled), 2*MaxDenyRulesNetworks,
+		"compiled ranges must stay within a small multiple of the networks listed")
+
+	listed := 0
+	for _, sets := range compiled.byHost {
+		if len(sets) > 1 {
+			listed++
+		}
+	}
+	assert.Positive(t, listed, "once the union budget is spent, hosts keep their rules' sets")
+
+	// Still the right answer for each host.
+	for h := 0; h < hostCount; h += 97 {
+		host := fmt.Sprintf("tenant-%d.example", h)
+		for i := range ruleCount {
+			addr := netip.AddrFrom4([4]byte{byte(1 + i), 0, 7, 0})
+			assert.Equal(t, slices.Contains(named[host], i), compiled.denies(addr, host), "%s, rule %d", host, i)
+		}
+	}
+}
+
+// testCompiledRanges counts the ranges held across every distinct set.
+func testCompiledRanges(rules *hostDenyRules) int {
+	seen := map[*networkSet]bool{}
+	total := 0
+	count := func(set *networkSet) {
+		if set != nil && !seen[set] {
+			seen[set] = true
+			total += len(set.v4) + len(set.v6)
+		}
+	}
+
+	count(rules.everyHost)
+	for _, sets := range rules.byHost {
+		for _, set := range sets {
+			count(set)
+		}
+	}
+
+	return total
 }

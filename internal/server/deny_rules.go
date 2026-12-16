@@ -17,7 +17,9 @@ import (
 
 // The deny rules file is generated, not typed: a list derived from a few cloud
 // ASNs runs to hundreds of networks, and a fleet of tenant hosts to thousands.
-// The limits bound what one deploy can make the proxy hold and compile.
+// The limits bound what one deploy can make the proxy hold and compile: the
+// compiled form holds at most twice MaxDenyRulesNetworks address ranges,
+// however the rules and hosts combine (see compileDenyRules).
 const (
 	MaxDenyRulesDocumentSize = 10 << 20
 	MaxDenyRulesHosts        = 100_000
@@ -63,9 +65,11 @@ func ParseDenyRulesDocument(r io.Reader) ([]DenyRule, error) {
 type hostDenyRules struct {
 	// everyHost holds the networks of rules that name no hosts; nil when none.
 	everyHost *networkSet
-	// byHost maps a normalized host name to the union of the networks of every
-	// rule naming it. Hosts named by the same rules share one set.
-	byHost map[string]*networkSet
+	// byHost maps a normalized host name to the sets of the rules naming it:
+	// usually one, their union when the host is named by several and the
+	// union budget allows, else one per rule. Hosts named by the same rules
+	// share one slice.
+	byHost map[string][]*networkSet
 
 	ruleCount, hostCount, networkCount int
 }
@@ -85,7 +89,13 @@ func (r *hostDenyRules) denies(addr netip.Addr, host string) bool {
 		return false
 	}
 
-	return r.byHost[denyRequestHost(host)].contains(addr)
+	for _, set := range r.byHost[denyRequestHost(host)] {
+		if set.contains(addr) {
+			return true
+		}
+	}
+
+	return false
 }
 
 // denyRequestHost brings a request's Host header to the form rule hosts are
@@ -276,27 +286,75 @@ func compileDenyRules(rules []DenyRule) (*hostDenyRules, error) {
 
 	compiled.hostCount = len(hostRules)
 	if len(hostRules) > 0 {
-		compiled.byHost = make(map[string]*networkSet, len(hostRules))
-		shared := map[string]*networkSet{}
+		compiled.byHost = compileHostSets(hostRules, networks)
+	}
 
-		for host, indexes := range hostRules {
-			key := denyRuleSetKey(indexes)
+	return compiled, nil
+}
 
-			set, ok := shared[key]
-			if !ok {
+// compileHostSets gives every host the sets of the rules naming it.
+//
+// Each rule is compiled once. A host named by a single rule points at that
+// rule's set. A host named by several rules gets one set holding their union,
+// so its lookup stays a single binary search -- but a union is a copy, and
+// hosts naming different combinations of large rules would multiply the
+// networks into hundreds of megabytes. So unions draw on a budget of
+// MaxDenyRulesNetworks ranges; once it is spent, a combination keeps the list
+// of its rules' sets and a lookup searches each.
+func compileHostSets(hostRules map[string][]int, networks [][]netip.Prefix) map[string][]*networkSet {
+	ruleSets := make([]*networkSet, len(networks))
+	ruleSet := func(i int) *networkSet {
+		if ruleSets[i] == nil {
+			ruleSets[i] = newNetworkSet(networks[i])
+		}
+		return ruleSets[i]
+	}
+
+	// Group hosts by the combination of rules naming them, walked in a fixed
+	// order so every proxy in a fleet spends the budget the same way.
+	combinations := map[string][]int{}
+	for _, indexes := range hostRules {
+		combinations[denyRuleSetKey(indexes)] = indexes
+	}
+
+	budget := MaxDenyRulesNetworks
+	setsByKey := make(map[string][]*networkSet, len(combinations))
+
+	for _, key := range slices.Sorted(maps.Keys(combinations)) {
+		indexes := combinations[key]
+
+		sets := make([]*networkSet, 0, len(indexes))
+		for _, i := range indexes {
+			sets = append(sets, ruleSet(i))
+		}
+
+		if len(sets) > 1 {
+			size := 0
+			for _, set := range sets {
+				size += len(set.v4) + len(set.v6)
+			}
+
+			if size <= budget {
 				var prefixes []netip.Prefix
 				for _, i := range indexes {
 					prefixes = append(prefixes, networks[i]...)
 				}
-				set = newNetworkSet(prefixes)
-				shared[key] = set
-			}
 
-			compiled.byHost[host] = set
+				union := newNetworkSet(prefixes)
+				budget -= len(union.v4) + len(union.v6)
+				sets = []*networkSet{union}
+			}
 		}
+
+		setsByKey[key] = sets
 	}
 
-	return compiled, nil
+	byHost := make(map[string][]*networkSet, len(hostRules))
+	for host, indexes := range hostRules {
+		byHost[host] = setsByKey[denyRuleSetKey(indexes)]
+	}
+
+	return byHost
 }
 
 func checkDenyRulesLimits(rules []DenyRule) error {

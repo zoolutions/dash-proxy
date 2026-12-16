@@ -3,6 +3,7 @@ package server
 import (
 	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"path/filepath"
 	"testing"
 	"time"
@@ -16,7 +17,14 @@ import (
 func testDenySourceRouter(t *testing.T, statePath string, options ServiceOptions, payload string) (*Router, *DynamicDenyManager, http.Handler) {
 	t.Helper()
 
-	_, target := testBackendWithHandler(t, func(w http.ResponseWriter, r *http.Request) {
+	router, dm, handler, _ := testDenySourceRouterWithBackend(t, statePath, options, payload)
+	return router, dm, handler
+}
+
+func testDenySourceRouterWithBackend(t *testing.T, statePath string, options ServiceOptions, payload string) (*Router, *DynamicDenyManager, http.Handler, *httptest.Server) {
+	t.Helper()
+
+	backend, target := testBackendWithHandler(t, func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/internal/proxy/deny" {
 			fmt.Fprint(w, payload)
 			return
@@ -32,7 +40,7 @@ func testDenySourceRouter(t *testing.T, statePath string, options ServiceOptions
 	require.NoError(t, router.DeployService("service1", []string{target}, defaultEmptyReaders,
 		options, defaultTargetOptions, defaultDeploymentOptions))
 
-	return router, dm, testRoutedHandler(t, router)
+	return router, dm, testRoutedHandler(t, router), backend
 }
 
 func testDenySourceOptions() ServiceOptions {
@@ -102,9 +110,10 @@ func TestDenySourceService_RefusesAClientMatchingTheFileOrTheSource(t *testing.T
 
 func TestDenySourceService_RulesSurviveARestartWithTheSourceDown(t *testing.T) {
 	statePath := filepath.Join(t.TempDir(), "dynamic-deny.state")
-	router, dm, handler := testDenySourceRouter(t, statePath, testDenySourceOptions(), testDenySourcePayload)
+	router, dm, handler, backend := testDenySourceRouterWithBackend(t, statePath, testDenySourceOptions(), testDenySourcePayload)
 	testEventuallyRefused(t, handler, "203.0.113.9:44321", "shop.example")
 	dm.Stop()
+	backend.Close()
 
 	// The restarted proxy restores the service, whose target is gone, so the
 	// source is unreachable. The persisted rules refuse the first request.

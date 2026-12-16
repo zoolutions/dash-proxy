@@ -2,6 +2,7 @@ package server
 
 import (
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
@@ -10,6 +11,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/iotest"
 	"time"
 
 	"github.com/stretchr/testify/assert"
@@ -213,7 +215,8 @@ func TestDynamicDenyManager_RejectsAWholePayloadWithOneBadRule(t *testing.T) {
 		{"an empty hosts list", `{"rules": [{"hosts": [], "networks": ["203.0.113.0/24"]}]}`},
 		{"a default route", `{"rules": [{"networks": ["0.0.0.0/0"]}]}`},
 		{"not JSON", `<html>`},
-		{"too large", `{"rules": [], "pad": "` + strings.Repeat("x", MaxDenyRulesDocumentSize) + `"}`},
+		// A valid document but for its size: only the limit refuses it.
+		{"too large", `{"rules": []}` + strings.Repeat(" ", MaxDenyRulesDocumentSize)},
 	}
 
 	for _, tt := range tests {
@@ -506,4 +509,101 @@ func TestDynamicDenyManager_RefreshNudgeHiddenUnlessConfigured(t *testing.T) {
 			}
 		})
 	}
+}
+
+// A body cut off mid-read is a failed poll, not a document the app published:
+// it counts as an error, and the rules and the ETag stay as they were.
+func TestDynamicDenyManager_TruncatedBodyCountsAsAnError(t *testing.T) {
+	tracker := installFakeTracker(t)
+	source := newTestDenySource(t, testDenySourcePayload, "")
+	dm, resolver := testDynamicDenyManager(t, DynamicDenyConfig{})
+
+	// A live source, so the background poller adds no errors of its own.
+	dm.ServiceDeployed("service1", ServiceOptions{DenySource: source.URL})
+	require.Eventually(t, func() bool {
+		return tracker.denyPollCount("service1", "applied") == 1
+	}, 5*time.Second, 10*time.Millisecond)
+
+	body := io.MultiReader(strings.NewReader(`{"rules": [`), iotest.ErrReader(io.ErrUnexpectedEOF))
+	require.Error(t, dm.applyPayload("service1", dm.sources["service1"], body))
+
+	assert.True(t, testDenies(resolver.serviceForName("service1"), "203.0.113.9", "shop.example"))
+	assert.Equal(t, 1, tracker.denyPollCount("service1", "error"))
+	assert.Zero(t, tracker.denyPollCount("service1", "rejected"))
+}
+
+func TestDynamicDenyManager_UnusableStateFiles(t *testing.T) {
+	tests := []struct {
+		name  string
+		write func(t *testing.T, path string)
+	}{
+		{"corrupt JSON", func(t *testing.T, path string) {
+			require.NoError(t, os.WriteFile(path, []byte(`{"services": {`), 0600))
+		}},
+		{"a null entry", func(t *testing.T, path string) {
+			require.NoError(t, os.WriteFile(path, []byte(`{"services": {"service1": null}}`), 0600))
+		}},
+		{"a path that cannot be read as a file", func(t *testing.T, path string) {
+			require.NoError(t, os.Mkdir(path, 0700))
+		}},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			statePath := filepath.Join(t.TempDir(), "dynamic-deny.state")
+			tt.write(t, statePath)
+
+			// Nothing restored, and the source still applies on its first poll.
+			source := newTestDenySource(t, testDenySourcePayload, "")
+			dm, resolver := testDynamicDenyManager(t, DynamicDenyConfig{StatePath: statePath})
+			dm.ServiceDeployed("service1", ServiceOptions{DenySource: source.URL})
+
+			service := resolver.serviceForName("service1")
+			require.Eventually(t, func() bool {
+				return service.dynamicDenyRules.Load() != nil
+			}, 5*time.Second, 10*time.Millisecond)
+		})
+	}
+}
+
+// A redeploy that changes a service's source rewrites its state entry while
+// another service's poll may be saving the state file.
+func TestDynamicDenyManager_RedeployWhileSavingDoesNotRace(t *testing.T) {
+	dm, _ := testDynamicDenyManager(t, DynamicDenyConfig{})
+	dm.ServiceDeployed("service1", ServiceOptions{DenySource: testDenySourceUnreachable + "/a"})
+	require.NoError(t, dm.applyPayload("service1", dm.sources["service1"], strings.NewReader(testDenySourcePayload)))
+
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for range 50 {
+			dm.saveState()
+		}
+	}()
+
+	for i := range 50 {
+		dm.ServiceDeployed("service1", ServiceOptions{DenySource: fmt.Sprintf("%s/%d", testDenySourceUnreachable, i)})
+	}
+	<-done
+}
+
+func TestServer_MountsTheDenyRefreshNudge(t *testing.T) {
+	router := testRouter(t)
+	dm := NewDynamicDenyManager(DynamicDenyConfig{
+		StatePath:    filepath.Join(t.TempDir(), "dynamic-deny.state"),
+		RefreshToken: "refresh-secret",
+	}, router)
+	t.Cleanup(dm.Stop)
+	router.SetDynamicDenyManager(dm)
+	dm.ServiceDeployed("service1", ServiceOptions{DenySource: testDenySourceUnreachable})
+
+	server := &Server{config: &Config{}, router: router}
+	handler := server.buildHandler(TraceContextOff)
+
+	req := httptest.NewRequest(http.MethodPost, denyRefreshPath, nil)
+	req.Header.Set("Authorization", "Bearer refresh-secret")
+	w := httptest.NewRecorder()
+	handler.ServeHTTP(w, req)
+
+	assert.Equal(t, http.StatusAccepted, w.Result().StatusCode)
 }

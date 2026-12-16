@@ -104,10 +104,11 @@ func (dm *DynamicRedirectManager) ServiceDeployed(name string, options ServiceOp
 	previous := dm.sources[name]
 	dm.hosts[name] = host
 
-	state := dm.states[name]
-	if state == nil {
-		state = &serviceRedirectState{}
-		dm.states[name] = state
+	// A copy, installed whole: saveState marshals the entries after releasing
+	// the lock, so an entry is never changed in place.
+	var state serviceRedirectState
+	if current := dm.states[name]; current != nil {
+		state = *current
 	}
 
 	// The persisted map keeps serving across a source change, but its ETag
@@ -117,6 +118,7 @@ func (dm *DynamicRedirectManager) ServiceDeployed(name string, options ServiceOp
 		state.ETag = ""
 		state.Source = options.RedirectsSource
 	}
+	dm.states[name] = &state
 
 	interval := options.RedirectsInterval
 	if interval == 0 {

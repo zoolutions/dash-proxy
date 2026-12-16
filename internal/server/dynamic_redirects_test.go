@@ -496,3 +496,24 @@ func TestDynamicRedirectManager_EndToEndThroughRouter(t *testing.T) {
 		return status == http.StatusMovedPermanently
 	}, 5*time.Second, 10*time.Millisecond)
 }
+
+// A redeploy that changes a service's source rewrites its state entry while
+// another service's poll may be saving the state file.
+func TestDynamicRedirectManager_RedeployWhileSavingDoesNotRace(t *testing.T) {
+	dm, _ := testDynamicRedirectManager(t, DynamicRedirectConfig{})
+	dm.ServiceDeployed("service1", ServiceOptions{RedirectsSource: "http://127.0.0.1:1/a"})
+	require.NoError(t, dm.applyPayload("service1", dm.sources["service1"], strings.NewReader(testRedirectPayload)))
+
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for range 50 {
+			dm.saveState()
+		}
+	}()
+
+	for i := range 50 {
+		dm.ServiceDeployed("service1", ServiceOptions{RedirectsSource: fmt.Sprintf("http://127.0.0.1:1/%d", i)})
+	}
+	<-done
+}

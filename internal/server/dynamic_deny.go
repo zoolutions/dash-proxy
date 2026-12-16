@@ -98,10 +98,11 @@ func (dm *DynamicDenyManager) ServiceDeployed(name string, options ServiceOption
 	previous := dm.sources[name]
 	dm.hosts[name] = host
 
-	state := dm.states[name]
-	if state == nil {
-		state = &serviceDenyState{}
-		dm.states[name] = state
+	// A copy, installed whole below: saveState marshals the entries after
+	// releasing the lock, so an entry is never changed in place.
+	var state serviceDenyState
+	if current := dm.states[name]; current != nil {
+		state = *current
 	}
 
 	// The persisted rules keep serving across a source change, but the ETag
@@ -123,6 +124,7 @@ func (dm *DynamicDenyManager) ServiceDeployed(name string, options ServiceOption
 		state.ETag = ""
 		compiled = nil
 	}
+	dm.states[name] = &state
 
 	interval := options.DenyInterval
 	if interval == 0 {
@@ -235,12 +237,19 @@ func (dm *DynamicDenyManager) PublishMetrics() {
 // ETag back, so the document is fetched again rather than answered with 304s.
 // {"rules": []} is a valid document that clears the rules.
 func (dm *DynamicDenyManager) applyPayload(service string, from *sourcePoller, body io.Reader) error {
-	rules, err := decodeDenyRules(body)
+	reader := &readErrorRecorder{reader: body}
+	rules, err := decodeDenyRules(reader)
 	var compiled *hostDenyRules
 	if err == nil {
 		compiled, err = compileDenyRules(rules)
 	}
 	if err != nil {
+		// A body cut off mid-read is a failed poll, not a document the app
+		// published: "rejected" is what says the app is publishing bad ones.
+		if reader.err != nil {
+			metrics.Tracker.TrackDynamicDenyPoll(service, "error")
+			return fmt.Errorf("deny-source: reading the document: %w; keeping the previous rules", reader.err)
+		}
 		metrics.Tracker.TrackDynamicDenyPoll(service, "rejected")
 		return fmt.Errorf("deny-source: %w; keeping the previous rules", err)
 	}

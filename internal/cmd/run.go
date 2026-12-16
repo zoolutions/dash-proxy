@@ -145,12 +145,7 @@ func (c *runCommand) run(cmd *cobra.Command, args []string) error {
 		return err
 	}
 
-	// Before anything can emit: restoring services installs persisted
-	// redirect maps and deny rules, and each source's first poll races Start,
-	// which would otherwise be the first to install the tracker.
-	enableMetrics(&globalConfig)
-
-	router := server.NewRouter(globalConfig.StatePath())
+	router := newRouter(&globalConfig)
 
 	if c.recheckTargetsOnRestore {
 		router.EnableTargetRecheckOnRestore()
@@ -269,6 +264,15 @@ func (c *runCommand) setLogger() error {
 	slog.SetDefault(slog.New(format.NewHandler(os.Stdout, &slog.HandlerOptions{Level: level})))
 
 	return nil
+}
+
+// newRouter enables metrics before it builds the router. Everything that can
+// emit before Start needs the router first: restoring services installs
+// persisted redirect maps and deny rules, and each source's first poll races
+// Start, which would otherwise be the first to install the tracker.
+func newRouter(cfg *server.Config) *server.Router {
+	enableMetrics(cfg)
+	return server.NewRouter(cfg.StatePath())
 }
 
 // enableMetrics installs the Prometheus tracker when a metrics port is set.

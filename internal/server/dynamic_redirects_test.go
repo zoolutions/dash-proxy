@@ -504,7 +504,10 @@ func TestDynamicRedirectManager_EndToEndThroughRouter(t *testing.T) {
 func TestDynamicRedirectManager_RedeployWhileSavingDoesNotRace(t *testing.T) {
 	dm, _ := testDynamicRedirectManager(t, DynamicRedirectConfig{})
 	dm.ServiceDeployed("service1", ServiceOptions{RedirectsSource: "http://127.0.0.1:1/a"})
+	// An ETag from the first source, so dropping it on the change is observable.
+	dm.sources["service1"].SeedETag(`"v1"`)
 	require.NoError(t, dm.applyPayload("service1", dm.sources["service1"], strings.NewReader(testRedirectPayload)))
+	require.Equal(t, `"v1"`, dm.states["service1"].ETag)
 
 	done := make(chan struct{})
 	go func() {

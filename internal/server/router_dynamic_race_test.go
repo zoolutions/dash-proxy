@@ -37,6 +37,15 @@ func TestRouter_ManagerInstallRacesDeployRemoveAndGetters(t *testing.T) {
 			return func(i int) { router.SetDynamicRedirectManager(managers[i%2]) },
 				func() bool { return router.DynamicRedirectManager() != nil }
 		}},
+		{"domains", func(t *testing.T, router *Router) (func(int), func() bool) {
+			managers := [2]*DynamicDomainManager{}
+			for i := range managers {
+				managers[i] = NewDynamicDomainManager(DynamicDomainConfig{StatePath: filepath.Join(t.TempDir(), "domains.state")}, testSANCertManager(t), router)
+				t.Cleanup(managers[i].Stop)
+			}
+			return func(i int) { router.SetDynamicDomainManager(managers[i%2]) },
+				func() bool { return router.DynamicDomainManager() != nil }
+		}},
 		{"san certificates", func(t *testing.T, router *Router) (func(int), func() bool) {
 			managers := [2]*SANCertManager{{}, {}}
 			return func(i int) { router.SetSANCertManager(managers[i%2]) },

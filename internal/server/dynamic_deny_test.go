@@ -573,7 +573,10 @@ func TestDynamicDenyManager_UnusableStateFiles(t *testing.T) {
 func TestDynamicDenyManager_RedeployWhileSavingDoesNotRace(t *testing.T) {
 	dm, _ := testDynamicDenyManager(t, DynamicDenyConfig{})
 	dm.ServiceDeployed("service1", ServiceOptions{DenySource: testDenySourceUnreachable + "/a"})
+	// An ETag from the first source, so dropping it on the change is observable.
+	dm.sources["service1"].SeedETag(`"v1"`)
 	require.NoError(t, dm.applyPayload("service1", dm.sources["service1"], strings.NewReader(testDenySourcePayload)))
+	require.Equal(t, `"v1"`, dm.states["service1"].ETag)
 
 	done := make(chan struct{})
 	go func() {

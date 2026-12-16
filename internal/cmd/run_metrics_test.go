@@ -19,6 +19,17 @@ type recordingTracker struct {
 
 func (r *recordingTracker) TrackDynamicDenyPoll(service, outcome string) { r.polls++ }
 
+// The router only exists once metrics are on, so nothing that needs it
+// (restore, the dynamic managers' setters) can emit before the tracker. First
+// in the file, so in a fresh test binary it is what enables Prometheus.
+func TestNewRouter_EnablesMetricsBeforeTheRouterExists(t *testing.T) {
+	router := newRouter(&server.Config{AlternateConfigDir: t.TempDir(), MetricsPort: 9090})
+	require.NotNil(t, router)
+
+	metrics.Tracker.SetDynamicDenyRules("svc-router", 4, 5)
+	assert.Equal(t, 4.0, testGatheredValue(t, "kamal_proxy_dynamic_deny_rules_size", map[string]string{"service": "svc-router", "dimension": "hosts"}))
+}
+
 // Without a metrics port nothing is installed: a tracker already in place
 // keeps receiving events.
 func TestEnableMetrics_LeavesTheTrackerAloneWithoutAPort(t *testing.T) {

@@ -90,23 +90,40 @@ func TestNetworkSet_MergesOverlappingAndAdjacentRanges(t *testing.T) {
 
 // A set lives as long as its deployment, so the merge must not keep the
 // pre-merge ranges alive: 100 sets of 99,000 adjacent addresses that each
-// fold into one range hold about 80 MB if it does.
+// fold into one range hold about 80 MB (IPv4) or 320 MB (IPv6) if it does.
 func TestNetworkSet_MergedSetsDoNotRetainTheirInput(t *testing.T) {
-	adjacent := make([]netip.Prefix, 99_000)
-	for j := range adjacent {
-		adjacent[j] = netip.PrefixFrom(netip.AddrFrom4([4]byte{10, byte(j >> 16), byte(j >> 8), byte(j)}), 32)
+	tests := []struct {
+		name string
+		addr func(j int) netip.Addr
+	}{
+		{"IPv4", func(j int) netip.Addr {
+			return netip.AddrFrom4([4]byte{10, byte(j >> 16), byte(j >> 8), byte(j)})
+		}},
+		{"IPv6", func(j int) netip.Addr {
+			return netip.AddrFrom16([16]byte{0x20, 0x01, 0x0d, 0xb8, 13: byte(j >> 16), 14: byte(j >> 8), 15: byte(j)})
+		}},
 	}
 
-	before := testHeapInUse()
-	sets := make([]*networkSet, 100)
-	for i := range sets {
-		sets[i] = newNetworkSet(adjacent)
-	}
-	retained := testHeapInUse() - before
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			adjacent := make([]netip.Prefix, 99_000)
+			for j := range adjacent {
+				addr := tt.addr(j)
+				adjacent[j] = netip.PrefixFrom(addr, addr.BitLen())
+			}
 
-	assert.Len(t, sets[0].v4, 1)
-	assert.Less(t, retained, int64(8<<20), "retained %d MB", retained>>20)
-	runtime.KeepAlive(sets)
+			before := testHeapInUse()
+			sets := make([]*networkSet, 100)
+			for i := range sets {
+				sets[i] = newNetworkSet(adjacent)
+			}
+			retained := testHeapInUse() - before
+
+			assert.Equal(t, 1, len(sets[0].v4)+len(sets[0].v6))
+			assert.Less(t, retained, int64(8<<20), "retained %d MB", retained>>20)
+			runtime.KeepAlive(sets)
+		})
+	}
 }
 
 func TestNetworkSet_TopOfTheAddressSpaceDoesNotOverflow(t *testing.T) {

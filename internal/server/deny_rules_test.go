@@ -386,6 +386,17 @@ func TestCompileDenyRules_MergingNetworksDoNotEscapeTheBudget(t *testing.T) {
 	// The bound is 2 x 100,000 ranges of at most 32 bytes: 6.4 MB. Before the
 	// fix this document retained about 800 MB.
 	assert.Less(t, retained, int64(32<<20), "retained %d MB", retained>>20)
+
+	// Charged its 99,002 raw networks, a union fits the budget once: every
+	// other host keeps its three rules' sets rather than a fresh union.
+	fallbacks := 0
+	for _, sets := range compiled.byHost {
+		if len(sets) == 3 {
+			fallbacks++
+		}
+	}
+	assert.Equal(t, 999, fallbacks)
+
 	assert.True(t, compiled.denies(netip.MustParseAddr("10.1.2.3"), "tenant-999.example"))
 	assert.True(t, compiled.denies(netip.MustParseAddr("192.0.0.1"), "tenant-0.example"))
 	assert.False(t, compiled.denies(netip.MustParseAddr("192.0.0.1"), "tenant-999.example"))

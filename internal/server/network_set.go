@@ -169,7 +169,9 @@ func mergeIPv4Ranges(ranges []ipv4Range) []ipv4Range {
 		merged = append(merged, r)
 	}
 
-	return slices.Clip(merged)
+	// A copy, not a reslice: the set lives as long as the deployment, and a
+	// reslice would keep every pre-merge range alive with it.
+	return slices.Clone(merged)
 }
 
 func mergeIPv6Ranges(ranges []ipv6Range) []ipv6Range {
@@ -191,5 +193,7 @@ func mergeIPv6Ranges(ranges []ipv6Range) []ipv6Range {
 		merged = append(merged, r)
 	}
 
-	return slices.Clip(merged)
+	// A copy, not a reslice: the set lives as long as the deployment, and a
+	// reslice would keep every pre-merge range alive with it.
+	return slices.Clone(merged)
 }

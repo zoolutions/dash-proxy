@@ -300,11 +300,15 @@ func compileDenyRules(rules []DenyRule) (*hostDenyRules, error) {
 // so its lookup stays a single binary search -- but a union is a copy, and
 // hosts naming different combinations of large rules would multiply the
 // networks into hundreds of megabytes. So unions draw on a budget of
-// MaxDenyRulesNetworks ranges; once it is spent, a combination keeps the list
-// of its rules' sets and a lookup searches each. The budget goes to the
-// combinations of the most rules first, since a fallback costs them the most
-// searches per request; and a single combination always fits, because no
-// union can exceed the networks the document lists.
+// MaxDenyRulesNetworks networks; once it is spent, a combination keeps the
+// list of its rules' sets and a lookup searches each. A union is charged the
+// networks it is built from, not the ranges left after merging: building it
+// costs those, whatever they merge into.
+//
+// The budget goes to the combinations of the most rules first, since a
+// fallback costs them the most searches per request. Only the first is sure
+// to fit; a host named by tens of thousands of rules after the budget is
+// spent pays as many searches.
 func compileHostSets(hostRules map[string][]int, networks [][]netip.Prefix) map[string][]*networkSet {
 	ruleSets := make([]*networkSet, len(networks))
 	ruleSet := func(i int) *networkSet {
@@ -343,19 +347,18 @@ func compileHostSets(hostRules map[string][]int, networks [][]netip.Prefix) map[
 
 		if len(sets) > 1 {
 			size := 0
-			for _, set := range sets {
-				size += len(set.v4) + len(set.v6)
+			for _, i := range indexes {
+				size += len(networks[i])
 			}
 
 			if size <= budget {
-				var prefixes []netip.Prefix
+				prefixes := make([]netip.Prefix, 0, size)
 				for _, i := range indexes {
 					prefixes = append(prefixes, networks[i]...)
 				}
 
-				union := newNetworkSet(prefixes)
-				budget -= len(union.v4) + len(union.v6)
-				sets = []*networkSet{union}
+				budget -= size
+				sets = []*networkSet{newNetworkSet(prefixes)}
 			}
 		}
 

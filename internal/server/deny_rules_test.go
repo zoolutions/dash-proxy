@@ -10,6 +10,7 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -349,6 +350,54 @@ func TestCompileDenyRules_CombinationsDoNotMultiplyMemory(t *testing.T) {
 			assert.Equal(t, slices.Contains(named[host], i), compiled.denies(addr, host), "%s, rule %d", host, i)
 		}
 	}
+}
+
+// Networks that merge must not let unions slip past the budget: charged by
+// the ranges left after merging, a union of 99,000 adjacent addresses costs 1
+// while it builds, and holds, a 99,000-entry array.
+func TestCompileDenyRules_MergingNetworksDoNotEscapeTheBudget(t *testing.T) {
+	adjacent := make([]string, 99_000)
+	for j := range adjacent {
+		adjacent[j] = netip.AddrFrom4([4]byte{10, byte(j >> 16), byte(j >> 8), byte(j)}).String()
+	}
+
+	rules := []DenyRule{{Networks: adjacent}}
+	for i := range 450 {
+		rules = append(rules, DenyRule{Networks: []string{netip.AddrFrom4([4]byte{192, 0, byte(i >> 8), byte(i)}).String()}})
+	}
+
+	// Each host: the big rule plus a distinct pair of small ones.
+	hosts := 0
+	for a := 1; a < len(rules) && hosts < 1_000; a++ {
+		for b := a + 1; b < len(rules) && hosts < 1_000; b++ {
+			host := fmt.Sprintf("tenant-%d.example", hosts)
+			rules[0].Hosts = append(rules[0].Hosts, host)
+			rules[a].Hosts = append(rules[a].Hosts, host)
+			rules[b].Hosts = append(rules[b].Hosts, host)
+			hosts++
+		}
+	}
+
+	before := testHeapInUse()
+	compiled, err := compileDenyRules(rules)
+	require.NoError(t, err)
+	retained := testHeapInUse() - before
+
+	// The bound is 2 x 100,000 ranges of at most 32 bytes: 6.4 MB. Before the
+	// fix this document retained about 800 MB.
+	assert.Less(t, retained, int64(32<<20), "retained %d MB", retained>>20)
+	assert.True(t, compiled.denies(netip.MustParseAddr("10.1.2.3"), "tenant-999.example"))
+	assert.True(t, compiled.denies(netip.MustParseAddr("192.0.0.1"), "tenant-0.example"))
+	assert.False(t, compiled.denies(netip.MustParseAddr("192.0.0.1"), "tenant-999.example"))
+	runtime.KeepAlive(compiled)
+}
+
+// testHeapInUse is the live heap after a full collection.
+func testHeapInUse() int64 {
+	runtime.GC()
+	var stats runtime.MemStats
+	runtime.ReadMemStats(&stats)
+	return int64(stats.HeapAlloc)
 }
 
 // testCompiledRanges counts the ranges held across every distinct set.

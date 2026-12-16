@@ -37,6 +37,9 @@ type fakeTracker struct {
 
 	denials map[string]int // "service:rule" -> count
 
+	denyRulesSizes map[string][2]int // service -> {hosts, networks}
+	denyPolls      map[string]int    // "service:outcome" -> count
+
 	targetRequests   []targetRequestSample
 	targetInFlight   map[string]int // "service/target" -> last value
 	forgottenTargets []string       // "service/target", in order
@@ -68,6 +71,9 @@ func newFakeTracker() *fakeTracker {
 		redirectHits:     make(map[string]int),
 
 		denials: make(map[string]int),
+
+		denyRulesSizes: make(map[string][2]int),
+		denyPolls:      make(map[string]int),
 
 		targetInFlight: make(map[string]int),
 	}
@@ -125,6 +131,18 @@ func (f *fakeTracker) TrackDynamicRedirect(service string, status int) {
 	f.redirectHits[service+":"+strconv.Itoa(status)]++
 }
 
+func (f *fakeTracker) SetDynamicDenyRules(service string, hosts, networks int) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.denyRulesSizes[service] = [2]int{hosts, networks}
+}
+
+func (f *fakeTracker) TrackDynamicDenyPoll(service, outcome string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.denyPolls[service+":"+outcome]++
+}
+
 func (f *fakeTracker) TrackDenial(service, rule string) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -167,6 +185,19 @@ func (f *fakeTracker) forgotten() []string {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return slices.Clone(f.forgottenTargets)
+}
+
+func (f *fakeTracker) denyPollCount(service, outcome string) int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.denyPolls[service+":"+outcome]
+}
+
+func (f *fakeTracker) denyRulesSize(service string) (hosts, networks int) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	size := f.denyRulesSizes[service]
+	return size[0], size[1]
 }
 
 func (f *fakeTracker) denialCount(service, rule string) int {

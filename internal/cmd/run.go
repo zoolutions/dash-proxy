@@ -210,6 +210,15 @@ func (c *runCommand) run(cmd *cobra.Command, args []string) error {
 	router.SetDynamicRedirectManager(dynamicRedirects)
 	defer dynamicRedirects.Stop()
 
+	// Before Start, so the persisted rules refuse from the first request.
+	dynamicDeny := server.NewDynamicDenyManager(server.DynamicDenyConfig{
+		StatePath:    globalConfig.DynamicDenyStatePath(),
+		RefreshToken: tokenFromEnv("REFRESH_TOKEN"),
+		SourceToken:  tokenFromEnv("DENY_TOKEN"),
+	}, router)
+	router.SetDynamicDenyManager(dynamicDeny)
+	defer dynamicDeny.Stop()
+
 	s := server.NewServer(&globalConfig, router)
 	if err := s.Start(); err != nil {
 		return err
@@ -220,6 +229,7 @@ func (c *runCommand) run(cmd *cobra.Command, args []string) error {
 	// from state were installed against the null tracker and would otherwise
 	// stay invisible until their next successful poll.
 	dynamicRedirects.PublishMetrics()
+	dynamicDeny.PublishMetrics()
 
 	if dynamicDomains != nil {
 		// Start after the listeners are bound (pre-flight probes and HTTP-01

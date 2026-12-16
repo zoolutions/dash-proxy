@@ -164,6 +164,12 @@ type ServiceOptions struct {
 	// --deny-rules-file names; a rule without hosts covers every host. Checked
 	// after DenyIPs. See deny_rules.go.
 	DenyRules []DenyRule `json:"deny_rules,omitempty"`
+	// DenySource polls an application endpoint for a deny rules document in
+	// the DenyRules grammar, applied whole or not at all; a request matching
+	// either set is refused. Empty polls nothing. See dynamic_deny.go.
+	DenySource string `json:"deny_source,omitempty"`
+	// DenyInterval is the poll interval; zero means DefaultDenyInterval.
+	DenyInterval time.Duration `json:"deny_interval,omitempty"`
 	// TrustedProxies names the proxies in front of this one, allowing AllowIPs
 	// and the rate limit to be matched against the forwarded chain rather than
 	// the connecting peer.
@@ -390,6 +396,9 @@ type Service struct {
 	// service's --redirects-source, swapped whole by the manager so matching
 	// never takes a lock. Nil means no dynamic redirects.
 	dynamicRedirects atomic.Pointer[dynamicRedirectMap]
+	// dynamicDenyRules holds the rules polled from --deny-source, swapped whole
+	// by the manager. Nil denies nothing.
+	dynamicDenyRules atomic.Pointer[hostDenyRules]
 
 	// cacheStore is shared with every other service on this proxy, and possibly
 	// with every other proxy in the fleet. cacheHandler is this service's own
@@ -706,6 +715,9 @@ func (s *Service) initialize(options ServiceOptions, targetOptions TargetOptions
 	// the service's state should follow its options on its own.
 	if options.RedirectsSource == "" {
 		s.dynamicRedirects.Store(nil)
+	}
+	if options.DenySource == "" {
+		s.dynamicDenyRules.Store(nil)
 	}
 	s.cacheHandler = s.createCacheHandler(options)
 	s.options = options

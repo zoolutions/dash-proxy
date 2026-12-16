@@ -60,6 +60,7 @@ type Router struct {
 	sanCertManager         *SANCertManager
 	dynamicDomainManager   *DynamicDomainManager
 	dynamicRedirectManager *DynamicRedirectManager
+	dynamicDenyManager     *DynamicDenyManager
 	cacheStore             CacheStore
 	cacheLeases            CacheLeaseOptions
 	lifecycle              ContainerLifecycle
@@ -112,52 +113,6 @@ func (r *Router) SetSANCertManager(manager *SANCertManager) {
 
 func (r *Router) SANCertManager() *SANCertManager {
 	return r.sanCertManager
-}
-
-// SetDynamicDomainManager installs the dynamic domain coordinator and
-// reconciles it with the already-restored services.
-func (r *Router) SetDynamicDomainManager(manager *DynamicDomainManager) {
-	services := map[string]ServiceOptions{}
-
-	r.withReadLock(func() error {
-		r.dynamicDomainManager = manager
-
-		for name, service := range r.services.All() {
-			services[name] = service.options
-		}
-		return nil
-	})
-
-	for name, options := range services {
-		manager.ServiceDeployed(name, options)
-	}
-}
-
-func (r *Router) DynamicDomainManager() *DynamicDomainManager {
-	return r.dynamicDomainManager
-}
-
-// SetDynamicRedirectManager installs the dynamic redirect coordinator and
-// reconciles it with the already-restored services.
-func (r *Router) SetDynamicRedirectManager(manager *DynamicRedirectManager) {
-	services := map[string]ServiceOptions{}
-
-	r.withReadLock(func() error {
-		r.dynamicRedirectManager = manager
-
-		for name, service := range r.services.All() {
-			services[name] = service.options
-		}
-		return nil
-	})
-
-	for name, options := range services {
-		manager.ServiceDeployed(name, options)
-	}
-}
-
-func (r *Router) DynamicRedirectManager() *DynamicRedirectManager {
-	return r.dynamicRedirectManager
 }
 
 // SetCacheStore installs the response cache store and hands it to the services
@@ -398,6 +353,9 @@ func (r *Router) DeployService(name string, targetURLs, readerURLs []string, opt
 	if r.dynamicRedirectManager != nil {
 		r.dynamicRedirectManager.ServiceDeployed(name, options)
 	}
+	if r.dynamicDenyManager != nil {
+		r.dynamicDenyManager.ServiceDeployed(name, options)
+	}
 
 	if replaced != nil {
 		replaced.Dispose()
@@ -495,6 +453,10 @@ func (r *Router) RemoveService(name string) error {
 
 	if r.dynamicRedirectManager != nil {
 		r.dynamicRedirectManager.ServiceRemoved(name)
+	}
+
+	if r.dynamicDenyManager != nil {
+		r.dynamicDenyManager.ServiceRemoved(name)
 	}
 
 	return nil

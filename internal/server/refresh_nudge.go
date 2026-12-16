@@ -16,10 +16,10 @@ const refreshMinInterval = 10 * time.Second
 
 // refreshNudge is the shared shape of the "re-poll now" endpoints: hidden
 // unless configured, POST-only, bearer-token authenticated, rate limited.
-// Both the domains and the redirects refresh handlers serve through it, so an
-// ordering or status fix cannot drift between the two.
+// The domains, redirects and deny refresh handlers all serve through it, so an
+// ordering or status fix cannot drift between them.
 type refreshNudge struct {
-	// Kind names the subsystem in log lines ("domains", "redirects").
+	// Kind names the subsystem in log lines ("domains", "redirects", "deny").
 	Kind string
 	// Token authorizes the nudge; empty hides the endpoint.
 	Token string

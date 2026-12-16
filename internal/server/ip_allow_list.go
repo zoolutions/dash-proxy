@@ -254,7 +254,7 @@ func (so ServiceOptions) validateAllowIPs() error {
 	// Rate limiting and the deny list resolve the client the same way, so each
 	// is its own legitimate reason to declare the proxies in front of this one.
 	if len(so.TrustedProxies) > 0 && len(so.AllowIPs) == 0 && so.RateLimit <= 0 && !so.hasDenyNetworks() {
-		return fmt.Errorf("%w: trusted-proxy requires allow-ip, deny-ip, deny-rules-file or rate-limit", ErrServiceOptionsInvalid)
+		return fmt.Errorf("%w: trusted-proxy requires allow-ip, deny-ip, deny-rules-file, deny-source or rate-limit", ErrServiceOptionsInvalid)
 	}
 
 	if len(so.AllowIPs) > 0 && so.ClientIPHeader != "" && len(so.TrustedProxies) == 0 {

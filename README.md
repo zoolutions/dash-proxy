@@ -488,16 +488,19 @@ than widen a rule:
   `hosts` would otherwise apply its networks to every host.
 * At most 10 MB, 100,000 hosts and 100,000 networks across all rules.
 
-Any error fails the deploy, naming the rule and the entry (`rules[1].hosts[0]`),
-and the service keeps serving what it had.
+Any error fails the deploy and names the file; an error in a rule also names
+the rule and the entry (`rules[1].hosts[0]`). The service keeps serving what it
+had.
 
 `deploy` reads the file and sends the rules with the rest of the service's
 options, so the file only has to exist while the deploy runs; a restart restores
 the rules from the proxy's state like every other option. Redeploying without
 the flag removes them. The rules are checked after `--deny-ip` and before
 `--deny-user-agent`, with the same client resolution, exemptions and health
-check rule as `--deny-ip`, and the lookup costs the same whatever the list's
-size. Denials count under the `network` rule kind; the metric carries no host
+check rule as `--deny-ip`. A lookup is a binary search, so its cost barely
+moves with the list's size. A host named by several rules usually gets one
+merged set; once the merged sets would pass 100,000 networks, the remaining
+hosts search each of their rules' sets in turn. Denials count under the `network` rule kind; the metric carries no host
 label, and the log line names the host.
 
 ### Rate limiting a service per client

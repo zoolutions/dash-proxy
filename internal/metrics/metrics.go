@@ -355,7 +355,7 @@ func NewPrometheusTracker() *prometheusTracker {
 				Name:      "denials_total",
 				Namespace: "kamal",
 				Subsystem: "proxy",
-				Help:      "Requests refused by --deny-ip or --deny-user-agent, labeled by service and rule kind (ip, user_agent).",
+				Help:      "Requests refused by --deny-ip, --deny-rules-file or --deny-user-agent, labeled by service and rule kind (ip, network, user_agent, or unreadable when stored rules cannot be read).",
 			},
 			[]string{"service", "rule"},
 		),

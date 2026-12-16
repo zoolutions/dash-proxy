@@ -137,9 +137,12 @@ func decodeDenyRules(r io.Reader) ([]DenyRule, error) {
 
 	decoder := json.NewDecoder(bytes.NewReader(data))
 
-	var document map[string]json.RawMessage
-	if err := decoder.Decode(&document); err != nil || document == nil {
+	document, err := decodeJSONObject(decoder)
+	if errors.Is(err, errNotJSONObject) {
 		return nil, errors.New(`not a valid JSON document; expected {"rules": [...]}`)
+	}
+	if err != nil {
+		return nil, err
 	}
 	if _, err := decoder.Token(); err != io.EOF {
 		return nil, errors.New("trailing data after the document")
@@ -172,9 +175,12 @@ func decodeDenyRules(r io.Reader) ([]DenyRule, error) {
 }
 
 func decodeDenyRule(raw json.RawMessage) (DenyRule, error) {
-	var fields map[string]json.RawMessage
-	if isJSONNull(raw) || json.Unmarshal(raw, &fields) != nil {
+	fields, err := decodeJSONObject(json.NewDecoder(bytes.NewReader(raw)))
+	if errors.Is(err, errNotJSONObject) {
 		return DenyRule{}, errors.New(`must be an object with "networks" and optional "hosts"`)
+	}
+	if err != nil {
+		return DenyRule{}, err
 	}
 
 	if err := rejectUnknownKeys(fields, "hosts", "networks"); err != nil {
@@ -206,6 +212,43 @@ func decodeDenyRule(raw json.RawMessage) (DenyRule, error) {
 	}
 
 	return rule, nil
+}
+
+var errNotJSONObject = errors.New("not a JSON object")
+
+// decodeJSONObject reads one object into its members, refusing a key that
+// appears twice. encoding/json keeps the last of them, so a second "rules"
+// would silently replace the first, and its block with it.
+func decodeJSONObject(decoder *json.Decoder) (map[string]json.RawMessage, error) {
+	if token, err := decoder.Token(); err != nil || token != json.Delim('{') {
+		return nil, errNotJSONObject
+	}
+
+	fields := map[string]json.RawMessage{}
+	for decoder.More() {
+		token, err := decoder.Token()
+		if err != nil {
+			return nil, errNotJSONObject
+		}
+
+		// Inside an object the decoder only yields string keys here.
+		key, _ := token.(string)
+		if _, duplicate := fields[key]; duplicate {
+			return nil, fmt.Errorf("duplicate key %q", key)
+		}
+
+		var value json.RawMessage
+		if err := decoder.Decode(&value); err != nil {
+			return nil, errNotJSONObject
+		}
+		fields[key] = value
+	}
+
+	if _, err := decoder.Token(); err != nil {
+		return nil, errNotJSONObject
+	}
+
+	return fields, nil
 }
 
 // rejectUnknownKeys compares keys exactly. encoding/json would match struct

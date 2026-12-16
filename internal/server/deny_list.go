@@ -31,6 +31,9 @@ type denyList struct {
 
 	prefixes   []netip.Prefix
 	userAgents []denyUserAgentRule
+	// networks holds the --deny-rules-file rules, scoped per host. Nil when
+	// none are configured.
+	networks *hostDenyRules
 
 	// denyAll refuses every request. It is only set for stored rules that can
 	// no longer be read back: a block that silently lapsed would serve the very
@@ -48,8 +51,13 @@ type denyUserAgentRule struct {
 	matcher *regexp.Regexp
 }
 
-func newDenyList(denyIPs, denyUserAgents, trustedProxies []string, clientIPHeader string) (*denyList, error) {
+func newDenyList(denyIPs, denyUserAgents []string, denyRules []DenyRule, trustedProxies []string, clientIPHeader string) (*denyList, error) {
 	prefixes, err := parseIPPrefixes(denyIPs, "deny-ip")
+	if err != nil {
+		return nil, err
+	}
+
+	networks, err := compileDenyRulesOption(denyRules)
 	if err != nil {
 		return nil, err
 	}
@@ -68,6 +76,7 @@ func newDenyList(denyIPs, denyUserAgents, trustedProxies []string, clientIPHeade
 		forwardedResolver: resolver,
 		prefixes:          prefixes,
 		userAgents:        userAgents,
+		networks:          networks,
 		denied:            newTokenBucket(deniedLogBurst, deniedLogInterval),
 	}, nil
 }
@@ -78,6 +87,11 @@ func newDenyList(denyIPs, denyUserAgents, trustedProxies []string, clientIPHeade
 // Addr when one is configured; the two fail in the direction each is for.)
 func (l *denyList) deniesAddr(addr netip.Addr) bool {
 	return addr.IsValid() && containsAddr(l.prefixes, addr)
+}
+
+// deniesNetwork reports whether a deny rules file rule refuses addr on host.
+func (l *denyList) deniesNetwork(addr netip.Addr, host string) bool {
+	return l.networks.denies(addr, host)
 }
 
 // deniesUserAgent reports whether the request's User-Agent matches a deny
@@ -138,19 +152,40 @@ func (so ServiceOptions) validateDeny() error {
 		return err
 	}
 
+	if _, err := compileDenyRulesOption(so.DenyRules); err != nil {
+		return err
+	}
+
 	// Same trap as allow-ip: without a declared proxy the header is just
 	// something the client wrote, so honouring it would appear to consult it
 	// while matching the connecting peer instead.
-	if len(so.DenyIPs) > 0 && so.ClientIPHeader != "" && len(so.TrustedProxies) == 0 {
-		return fmt.Errorf("%w: deny-ip with client-ip-header requires trusted-proxy, or the header would be ignored while appearing to be honored", ErrServiceOptionsInvalid)
+	if so.hasDenyNetworks() && so.ClientIPHeader != "" && len(so.TrustedProxies) == 0 {
+		return fmt.Errorf("%w: deny-ip or deny-rules-file with client-ip-header requires trusted-proxy, or the header would be ignored while appearing to be honored", ErrServiceOptionsInvalid)
 	}
 
 	return nil
 }
 
-// hasDenyRules reports whether any deny rule is configured, of either kind.
+// hasDenyRules reports whether any deny rule is configured, of any kind.
 func (so ServiceOptions) hasDenyRules() bool {
-	return len(so.DenyIPs) > 0 || len(so.DenyUserAgents) > 0
+	return so.hasDenyNetworks() || len(so.DenyUserAgents) > 0
+}
+
+// hasDenyNetworks reports whether any deny rule matches the client address,
+// which is what makes trusted-proxy and client-ip-header meaningful for it.
+func (so ServiceOptions) hasDenyNetworks() bool {
+	return len(so.DenyIPs) > 0 || len(so.DenyRules) > 0
+}
+
+// compileDenyRulesOption compiles the DenyRules option, naming the flag the
+// rules come from in any error.
+func compileDenyRulesOption(rules []DenyRule) (*hostDenyRules, error) {
+	compiled, err := compileDenyRules(rules)
+	if err != nil {
+		return nil, fmt.Errorf("%w: deny-rules-file: %s", ErrServiceOptionsInvalid, err)
+	}
+
+	return compiled, nil
 }
 
 // validateDenyHealthCheck rejects the health check path that would quietly
@@ -177,15 +212,22 @@ func (s *Service) resolveDenyList(options ServiceOptions) *denyList {
 		return nil
 	}
 
-	list, err := newDenyList(options.DenyIPs, options.DenyUserAgents, options.TrustedProxies, options.ClientIPHeader)
+	list, err := newDenyList(options.DenyIPs, options.DenyUserAgents, options.DenyRules, options.TrustedProxies, options.ClientIPHeader)
 	if err != nil {
 		slog.Error("Unable to read the stored deny rules; denying every request to this service", "service", s.name, "error", err)
 
 		return &denyList{denyAll: true, denied: newTokenBucket(deniedLogBurst, deniedLogInterval)}
 	}
 
+	// The rules file is logged as counts: it can run to 100,000 entries.
+	var rules, hosts, networks int
+	if list.networks != nil {
+		rules, hosts, networks = list.networks.ruleCount, list.networks.hostCount, list.networks.networkCount
+	}
+
 	slog.Info("Deny rules enabled", "service", s.name, "deny_ips", options.DenyIPs,
-		"deny_user_agents", options.DenyUserAgents, "trusted_proxies", options.TrustedProxies)
+		"deny_user_agents", options.DenyUserAgents, "deny_rules", rules, "deny_rule_hosts", hosts,
+		"deny_rule_networks", networks, "trusted_proxies", options.TrustedProxies)
 
 	return list
 }
@@ -211,13 +253,17 @@ func (s *Service) rejectDenied(w http.ResponseWriter, r *http.Request) bool {
 		return false
 	}
 
+	addr := s.denyRules.clientAddr(r)
+
 	kind := ""
 	switch {
 	case s.denyRules.denyAll:
 		kind = "unreadable"
-	case s.denyRules.deniesAddr(s.denyRules.clientAddr(r)):
+	case s.denyRules.deniesAddr(addr):
 		// The address checks run before the User-Agent ones: cheapest first.
 		kind = "ip"
+	case s.denyRules.deniesNetwork(addr, r.Host):
+		kind = "network"
 	case s.denyRules.deniesUserAgent(r.Header.Get("User-Agent")):
 		kind = "user_agent"
 	default:
@@ -235,6 +281,12 @@ func (s *Service) rejectDenied(w http.ResponseWriter, r *http.Request) bool {
 
 func (s *Service) logDenied(r *http.Request, kind string) {
 	if !s.denyRules.denied.TryTake() {
+		return
+	}
+
+	// The host only for the per-host rules: it is what scoped the denial.
+	if kind == "network" {
+		slog.Warn("Denied by deny rules", "service", s.name, "rule", kind, "host", r.Host, "peer", r.RemoteAddr, "path", r.URL.Path)
 		return
 	}
 

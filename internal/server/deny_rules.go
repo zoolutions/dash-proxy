@@ -1,0 +1,353 @@
+package server
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"maps"
+	"net"
+	"net/netip"
+	"os"
+	"slices"
+	"strconv"
+	"strings"
+)
+
+// The deny rules file is generated, not typed: a list derived from a few cloud
+// ASNs runs to hundreds of networks, and a fleet of tenant hosts to thousands.
+// The limits bound what one deploy can make the proxy hold and compile.
+const (
+	MaxDenyRulesDocumentSize = 10 << 20
+	MaxDenyRulesHosts        = 100_000
+	MaxDenyRulesNetworks     = 100_000
+)
+
+// DenyRule refuses its networks on its hosts, or on every host the service
+// serves when Hosts is nil. It is one entry of the document --deny-rules-file
+// names; the CLI reads and parses the file and sends the rules over the RPC,
+// so the file only has to exist while the deploy runs.
+type DenyRule struct {
+	Hosts    []string `json:"hosts,omitempty"`
+	Networks []string `json:"networks"`
+}
+
+// ReadDenyRulesFile reads and validates a deny rules document from disk.
+func ReadDenyRulesFile(path string) ([]DenyRule, error) {
+	file, err := os.Open(path)
+	if err != nil {
+		return nil, fmt.Errorf("deny-rules-file: %w", err)
+	}
+	defer file.Close()
+
+	return parseDenyRules(file, "deny-rules-file "+path)
+}
+
+// ParseDenyRulesDocument reads and validates a deny rules document:
+//
+//	{"rules": [{"hosts": ["shop.example"], "networks": ["203.0.113.0/24"]}]}
+//
+// It is strict on purpose. A misspelt "hosts" that was ignored, or a hosts list
+// emptied by a bug upstream, would widen a rule to every host the service
+// serves, so unknown keys, a null and an empty hosts list are all errors.
+func ParseDenyRulesDocument(r io.Reader) ([]DenyRule, error) {
+	return parseDenyRules(r, "deny-rules-file")
+}
+
+// Private
+
+// hostDenyRules is the compiled form of a service's deny rules, built once at
+// deploy and swapped in with the rest of the service's options, so matching
+// takes no lock.
+type hostDenyRules struct {
+	// everyHost holds the networks of rules that name no hosts; nil when none.
+	everyHost *networkSet
+	// byHost maps a normalized host name to the union of the networks of every
+	// rule naming it. Hosts named by the same rules share one set.
+	byHost map[string]*networkSet
+
+	ruleCount, hostCount, networkCount int
+}
+
+// denies reports whether a request from addr to host is refused. The zero
+// Addr matches nothing, as with --deny-ip.
+func (r *hostDenyRules) denies(addr netip.Addr, host string) bool {
+	if r == nil || !addr.IsValid() {
+		return false
+	}
+
+	if r.everyHost.contains(addr) {
+		return true
+	}
+
+	if len(r.byHost) == 0 {
+		return false
+	}
+
+	return r.byHost[denyRequestHost(host)].contains(addr)
+}
+
+// denyRequestHost brings a request's Host header to the form rule hosts are
+// stored in: port removed first, then trimmed, lowercased and without its
+// trailing dot, so "SHOP.example.:443" meets "shop.example".
+func denyRequestHost(host string) string {
+	// SplitHostPort only when there is a port to split: its missing-port error
+	// allocates, and most requests reach a TLS listener's default port bare.
+	if strings.IndexByte(host, ':') >= 0 {
+		if hostname, _, err := net.SplitHostPort(host); err == nil {
+			host = hostname
+		}
+	}
+
+	return normalizeRedirectHost(host)
+}
+
+func parseDenyRules(r io.Reader, source string) ([]DenyRule, error) {
+	rules, err := decodeDenyRules(r)
+	if err == nil {
+		_, err = compileDenyRules(rules)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("%w: %s: %s", ErrServiceOptionsInvalid, source, err)
+	}
+
+	return rules, nil
+}
+
+func decodeDenyRules(r io.Reader) ([]DenyRule, error) {
+	data, err := io.ReadAll(io.LimitReader(r, MaxDenyRulesDocumentSize+1))
+	if err != nil {
+		return nil, err
+	}
+	if len(data) > MaxDenyRulesDocumentSize {
+		return nil, errors.New("the document is larger than 10 MB")
+	}
+
+	decoder := json.NewDecoder(bytes.NewReader(data))
+
+	var document map[string]json.RawMessage
+	if err := decoder.Decode(&document); err != nil || document == nil {
+		return nil, errors.New(`not a valid JSON document; expected {"rules": [...]}`)
+	}
+	if _, err := decoder.Token(); err != io.EOF {
+		return nil, errors.New("trailing data after the document")
+	}
+
+	if err := rejectUnknownKeys(document, "rules"); err != nil {
+		return nil, err
+	}
+
+	raw, ok := document["rules"]
+	if !ok {
+		return nil, errors.New(`"rules" is required; write {"rules": []} for none`)
+	}
+
+	var entries []json.RawMessage
+	if isJSONNull(raw) || json.Unmarshal(raw, &entries) != nil {
+		return nil, errors.New(`"rules" must be a list`)
+	}
+
+	rules := make([]DenyRule, 0, len(entries))
+	for i, entry := range entries {
+		rule, err := decodeDenyRule(entry)
+		if err != nil {
+			return nil, fmt.Errorf("rules[%d]: %w", i, err)
+		}
+		rules = append(rules, rule)
+	}
+
+	return rules, nil
+}
+
+func decodeDenyRule(raw json.RawMessage) (DenyRule, error) {
+	var fields map[string]json.RawMessage
+	if isJSONNull(raw) || json.Unmarshal(raw, &fields) != nil {
+		return DenyRule{}, errors.New(`must be an object with "networks" and optional "hosts"`)
+	}
+
+	if err := rejectUnknownKeys(fields, "hosts", "networks"); err != nil {
+		return DenyRule{}, err
+	}
+
+	var rule DenyRule
+
+	networks, ok := fields["networks"]
+	if !ok {
+		return DenyRule{}, errors.New("networks is required")
+	}
+	if rule.Networks, ok = decodeStringList(networks); !ok {
+		return DenyRule{}, errors.New("networks must be a list of strings")
+	}
+	if len(rule.Networks) == 0 {
+		return DenyRule{}, errors.New("networks cannot be empty")
+	}
+
+	// Absent means every host. Present, it must name some: an emptied list
+	// must never widen the rule.
+	if hosts, present := fields["hosts"]; present {
+		if rule.Hosts, ok = decodeStringList(hosts); !ok {
+			return DenyRule{}, errors.New("hosts must be a list of strings")
+		}
+		if len(rule.Hosts) == 0 {
+			return DenyRule{}, errors.New("hosts cannot be empty; leave the key out to cover every host")
+		}
+	}
+
+	return rule, nil
+}
+
+// rejectUnknownKeys compares keys exactly. encoding/json would match struct
+// fields case-insensitively; a map keeps "Hosts" from passing for "hosts".
+func rejectUnknownKeys(fields map[string]json.RawMessage, known ...string) error {
+	for _, key := range slices.Sorted(maps.Keys(fields)) {
+		if !slices.Contains(known, key) {
+			return fmt.Errorf("unknown key %q", key)
+		}
+	}
+
+	return nil
+}
+
+func decodeStringList(raw json.RawMessage) ([]string, bool) {
+	var list []string
+	if isJSONNull(raw) || json.Unmarshal(raw, &list) != nil {
+		return nil, false
+	}
+
+	return list, true
+}
+
+func isJSONNull(raw json.RawMessage) bool {
+	return bytes.Equal(bytes.TrimSpace(raw), []byte("null"))
+}
+
+// compileDenyRules validates the rules and builds their matcher. Its errors
+// name the rule and the entry; the caller adds what they are a part of. No
+// rules compile to nil, which denies nothing.
+func compileDenyRules(rules []DenyRule) (*hostDenyRules, error) {
+	if len(rules) == 0 {
+		return nil, nil
+	}
+
+	if err := checkDenyRulesLimits(rules); err != nil {
+		return nil, err
+	}
+
+	compiled := &hostDenyRules{ruleCount: len(rules)}
+	networks := make([][]netip.Prefix, len(rules))
+	var everyHost []netip.Prefix
+	// The indexes of the rules naming each host, ascending.
+	hostRules := map[string][]int{}
+
+	for i, rule := range rules {
+		prefixes, err := parseDenyRuleNetworks(i, rule)
+		if err != nil {
+			return nil, err
+		}
+		networks[i] = prefixes
+		compiled.networkCount += len(prefixes)
+
+		if rule.Hosts == nil {
+			everyHost = append(everyHost, prefixes...)
+			continue
+		}
+
+		if len(rule.Hosts) == 0 {
+			return nil, fmt.Errorf("rules[%d]: hosts cannot be empty; leave the key out to cover every host", i)
+		}
+
+		for j, host := range rule.Hosts {
+			normalized := normalizeRedirectHost(host)
+			if !validDynamicDomain(normalized) {
+				return nil, fmt.Errorf("rules[%d].hosts[%d]: %q is not a valid host name (exact names only: no wildcard, address or port)", i, j, host)
+			}
+
+			indexes := hostRules[normalized]
+			if len(indexes) == 0 || indexes[len(indexes)-1] != i {
+				hostRules[normalized] = append(indexes, i)
+			}
+		}
+	}
+
+	if len(everyHost) > 0 {
+		compiled.everyHost = newNetworkSet(everyHost)
+	}
+
+	compiled.hostCount = len(hostRules)
+	if len(hostRules) > 0 {
+		compiled.byHost = make(map[string]*networkSet, len(hostRules))
+		shared := map[string]*networkSet{}
+
+		for host, indexes := range hostRules {
+			key := denyRuleSetKey(indexes)
+
+			set, ok := shared[key]
+			if !ok {
+				var prefixes []netip.Prefix
+				for _, i := range indexes {
+					prefixes = append(prefixes, networks[i]...)
+				}
+				set = newNetworkSet(prefixes)
+				shared[key] = set
+			}
+
+			compiled.byHost[host] = set
+		}
+	}
+
+	return compiled, nil
+}
+
+func checkDenyRulesLimits(rules []DenyRule) error {
+	hosts, networks := 0, 0
+	for _, rule := range rules {
+		hosts += len(rule.Hosts)
+		networks += len(rule.Networks)
+	}
+
+	if hosts > MaxDenyRulesHosts {
+		return fmt.Errorf("the rules can name at most %d hosts across all rules, got %d", MaxDenyRulesHosts, hosts)
+	}
+	if networks > MaxDenyRulesNetworks {
+		return fmt.Errorf("the rules can hold at most %d networks across all rules, got %d", MaxDenyRulesNetworks, networks)
+	}
+
+	return nil
+}
+
+func parseDenyRuleNetworks(i int, rule DenyRule) ([]netip.Prefix, error) {
+	if len(rule.Networks) == 0 {
+		return nil, fmt.Errorf("rules[%d]: networks cannot be empty", i)
+	}
+
+	prefixes := make([]netip.Prefix, 0, len(rule.Networks))
+	for j, entry := range rule.Networks {
+		prefix, err := parseIPPrefix(entry)
+		if err != nil {
+			return nil, fmt.Errorf("rules[%d].networks[%d]: %s", i, j, err)
+		}
+
+		// A default route refuses the whole family: almost certainly a mistake
+		// in whatever generated the list, and a total outage if it is not caught.
+		if prefix.Bits() == 0 {
+			return nil, fmt.Errorf("rules[%d].networks[%d]: %q would deny every address", i, j, entry)
+		}
+
+		prefixes = append(prefixes, prefix)
+	}
+
+	return prefixes, nil
+}
+
+// denyRuleSetKey names a combination of rules, so hosts named by exactly the
+// same rules share one compiled set.
+func denyRuleSetKey(indexes []int) string {
+	var key strings.Builder
+	for _, i := range indexes {
+		key.WriteString(strconv.Itoa(i))
+		key.WriteByte(',')
+	}
+
+	return key.String()
+}

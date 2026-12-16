@@ -23,6 +23,7 @@ type deployCommand struct {
 	redirects           []string
 	rewrites            []string
 	compressJitter      int
+	denyRulesFile       string
 }
 
 func newDeployCommand() *deployCommand {
@@ -107,8 +108,9 @@ func newDeployCommand() *deployCommand {
 	// StringArray rather than StringSlice: an RE2 pattern may contain commas,
 	// as `Bad(Bot|Crawler){1,3}` does, and StringSlice would split it into two
 	// broken rules.
+	deployCommand.cmd.Flags().StringVar(&deployCommand.denyRulesFile, "deny-rules-file", "", `Refuse networks per host, from a JSON document: {"rules": [{"hosts": ["shop.example"], "networks": ["203.0.113.0/24"]}]}. A rule without "hosts" covers every host. Read once by this command, so the file only has to exist while the deploy runs. Checked after --deny-ip; the health check path stays open`)
 	deployCommand.cmd.Flags().StringArrayVar(&deployCommand.args.ServiceOptions.DenyUserAgents, "deny-user-agent", nil, "Refuse requests whose full User-Agent matches this RE2 pattern (e.g. 'BadBot/.*'; may be specified multiple times). Checked after the IP rules. A missing User-Agent only matches an explicit '^$' pattern")
-	deployCommand.cmd.Flags().StringSliceVar(&deployCommand.args.ServiceOptions.TrustedProxies, "trusted-proxy", nil, "Addresses or CIDR ranges of proxies in front of this one. Only when the connecting address is one of these are --allow-ip, --deny-ip and --rate-limit matched against the forwarded chain instead. List every hop, not just the one that connects to kamal-proxy")
+	deployCommand.cmd.Flags().StringSliceVar(&deployCommand.args.ServiceOptions.TrustedProxies, "trusted-proxy", nil, "Addresses or CIDR ranges of proxies in front of this one. Only when the connecting address is one of these are --allow-ip, --deny-ip, --deny-rules-file and --rate-limit matched against the forwarded chain instead. List every hop, not just the one that connects to kamal-proxy")
 	deployCommand.cmd.Flags().Float64Var(&deployCommand.args.ServiceOptions.RateLimit, "rate-limit", 0, "Max requests per second from a single client (default 0, no limit). Requests over the limit get a 429. Counts the connecting address unless --trusted-proxy is set; IPv6 clients are counted per /64, since a client can pick any address in its own. The health check path stays open")
 	deployCommand.cmd.Flags().IntVar(&deployCommand.args.ServiceOptions.RateLimitBurst, "rate-limit-burst", 0, "How many requests a client may make back to back before --rate-limit applies (default 0, meaning the rate rounded up)")
 	deployCommand.cmd.Flags().StringSliceVar(&deployCommand.args.ServiceOptions.RateLimitExempt, "rate-limit-exempt", nil, "Addresses or CIDR ranges that --rate-limit does not apply to (e.g. 10.0.0.0/8 for monitoring; default empty)")
@@ -232,6 +234,15 @@ func (c *deployCommand) preRun(cmd *cobra.Command, args []string) error {
 	c.args.ServiceOptions.Rewrites, err = server.NewRewriteRules(c.rewrites)
 	if err != nil {
 		return err
+	}
+
+	// Read here rather than by the server: the rules then travel with the
+	// deploy and persist in its state, so a restart never depends on the file.
+	if c.denyRulesFile != "" {
+		c.args.ServiceOptions.DenyRules, err = server.ReadDenyRulesFile(c.denyRulesFile)
+		if err != nil {
+			return err
+		}
 	}
 
 	if err := c.args.TargetOptions.Validate(); err != nil {

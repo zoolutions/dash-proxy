@@ -160,6 +160,10 @@ type ServiceOptions struct {
 	// DenyUserAgents refuses requests whose full User-Agent matches one of
 	// these RE2 patterns, compiled once at deploy. Checked after the IP rules.
 	DenyUserAgents []string `json:"deny_user_agents,omitempty"`
+	// DenyRules refuses networks per host, read by the CLI from the document
+	// --deny-rules-file names; a rule without hosts covers every host. Checked
+	// after DenyIPs. See deny_rules.go.
+	DenyRules []DenyRule `json:"deny_rules,omitempty"`
 	// TrustedProxies names the proxies in front of this one, allowing AllowIPs
 	// and the rate limit to be matched against the forwarded chain rather than
 	// the connecting peer.

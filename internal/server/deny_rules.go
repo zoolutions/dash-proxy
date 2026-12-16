@@ -99,6 +99,15 @@ func (r *hostDenyRules) denies(addr netip.Addr, host string) bool {
 	return false
 }
 
+// sizes reports how many hosts and networks the rules name; zero for none.
+func (r *hostDenyRules) sizes() (hosts, networks int) {
+	if r == nil {
+		return 0, 0
+	}
+
+	return r.hostCount, r.networkCount
+}
+
 // denyRequestHost brings a request's Host header to the form rule hosts are
 // stored in: port removed first, then trimmed, lowercased and without its
 // trailing dot, so "SHOP.example.:443" meets "shop.example".

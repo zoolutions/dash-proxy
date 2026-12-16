@@ -46,7 +46,6 @@ type DynamicRedirectManager struct {
 	sources     map[string]*sourcePoller
 	hosts       map[string]string // service -> Host header for path-mode polls
 	states      map[string]*serviceRedirectState
-	counts      map[string][2]int // service -> {hosts, rules} last installed
 	lastRefresh time.Time
 
 	// saveLock serializes state writes: concurrent polls share one temp file
@@ -61,7 +60,6 @@ func NewDynamicRedirectManager(config DynamicRedirectConfig, resolver serviceRes
 		sources:  make(map[string]*sourcePoller),
 		hosts:    make(map[string]string),
 		states:   make(map[string]*serviceRedirectState),
-		counts:   make(map[string][2]int),
 	}
 
 	dm.loadState()
@@ -104,10 +102,11 @@ func (dm *DynamicRedirectManager) ServiceDeployed(name string, options ServiceOp
 	previous := dm.sources[name]
 	dm.hosts[name] = host
 
-	state := dm.states[name]
-	if state == nil {
-		state = &serviceRedirectState{}
-		dm.states[name] = state
+	// A copy, installed whole: saveState marshals the entries after releasing
+	// the lock, so an entry is never changed in place.
+	var state serviceRedirectState
+	if current := dm.states[name]; current != nil {
+		state = *current
 	}
 
 	// The persisted map keeps serving across a source change, but its ETag
@@ -117,6 +116,7 @@ func (dm *DynamicRedirectManager) ServiceDeployed(name string, options ServiceOp
 		state.ETag = ""
 		state.Source = options.RedirectsSource
 	}
+	dm.states[name] = &state
 
 	interval := options.RedirectsInterval
 	if interval == 0 {
@@ -166,7 +166,6 @@ func (dm *DynamicRedirectManager) ServiceRemoved(name string) {
 	delete(dm.sources, name)
 	delete(dm.hosts, name)
 	delete(dm.states, name)
-	delete(dm.counts, name)
 	dm.mu.Unlock()
 
 	if source == nil && state == nil {
@@ -209,23 +208,6 @@ func (dm *DynamicRedirectManager) HasSources() bool {
 	defer dm.mu.Unlock()
 
 	return len(dm.sources) > 0
-}
-
-// PublishMetrics re-emits the map size gauges. Maps restored from state are
-// installed before the metrics endpoint exists, so run.go calls this once the
-// server is up; without it a proxy serving only persisted redirects reports
-// no map at all.
-func (dm *DynamicRedirectManager) PublishMetrics() {
-	dm.mu.Lock()
-	counts := make(map[string][2]int, len(dm.counts))
-	for service, count := range dm.counts {
-		counts[service] = count
-	}
-	dm.mu.Unlock()
-
-	for service, count := range counts {
-		metrics.Tracker.SetDynamicRedirects(service, count[0], count[1])
-	}
 }
 
 // Private
@@ -279,7 +261,6 @@ func (dm *DynamicRedirectManager) applyPayload(service string, from *sourcePolle
 		FetchedAt: time.Now(),
 		Source:    from.config.Source,
 	}
-	dm.counts[service] = [2]int{hostCount, ruleCount}
 	dm.mu.Unlock()
 
 	svc.SetDynamicRedirects(install)
@@ -303,9 +284,6 @@ func (dm *DynamicRedirectManager) installMap(service string, hosts map[string]re
 	svc.SetDynamicRedirects(compiled)
 
 	hostCount, ruleCount := compiled.counts()
-	dm.mu.Lock()
-	dm.counts[service] = [2]int{hostCount, ruleCount}
-	dm.mu.Unlock()
 	metrics.Tracker.SetDynamicRedirects(service, hostCount, ruleCount)
 }
 

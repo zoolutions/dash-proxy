@@ -60,6 +60,7 @@ type Router struct {
 	sanCertManager         *SANCertManager
 	dynamicDomainManager   *DynamicDomainManager
 	dynamicRedirectManager *DynamicRedirectManager
+	dynamicDenyManager     *DynamicDenyManager
 	cacheStore             CacheStore
 	cacheLeases            CacheLeaseOptions
 	lifecycle              ContainerLifecycle
@@ -111,53 +112,10 @@ func (r *Router) SetSANCertManager(manager *SANCertManager) {
 }
 
 func (r *Router) SANCertManager() *SANCertManager {
+	r.serviceLock.RLock()
+	defer r.serviceLock.RUnlock()
+
 	return r.sanCertManager
-}
-
-// SetDynamicDomainManager installs the dynamic domain coordinator and
-// reconciles it with the already-restored services.
-func (r *Router) SetDynamicDomainManager(manager *DynamicDomainManager) {
-	services := map[string]ServiceOptions{}
-
-	r.withReadLock(func() error {
-		r.dynamicDomainManager = manager
-
-		for name, service := range r.services.All() {
-			services[name] = service.options
-		}
-		return nil
-	})
-
-	for name, options := range services {
-		manager.ServiceDeployed(name, options)
-	}
-}
-
-func (r *Router) DynamicDomainManager() *DynamicDomainManager {
-	return r.dynamicDomainManager
-}
-
-// SetDynamicRedirectManager installs the dynamic redirect coordinator and
-// reconciles it with the already-restored services.
-func (r *Router) SetDynamicRedirectManager(manager *DynamicRedirectManager) {
-	services := map[string]ServiceOptions{}
-
-	r.withReadLock(func() error {
-		r.dynamicRedirectManager = manager
-
-		for name, service := range r.services.All() {
-			services[name] = service.options
-		}
-		return nil
-	})
-
-	for name, options := range services {
-		manager.ServiceDeployed(name, options)
-	}
-}
-
-func (r *Router) DynamicRedirectManager() *DynamicRedirectManager {
-	return r.dynamicRedirectManager
 }
 
 // SetCacheStore installs the response cache store and hands it to the services
@@ -395,8 +353,11 @@ func (r *Router) DeployService(name string, targetURLs, readerURLs []string, opt
 	// Before the drain below, which can block for the full drain timeout --
 	// new traffic should see the new source's redirects as soon as the load
 	// balancer is installed, not once the old targets finish draining.
-	if r.dynamicRedirectManager != nil {
-		r.dynamicRedirectManager.ServiceDeployed(name, options)
+	if manager := r.DynamicRedirectManager(); manager != nil {
+		manager.ServiceDeployed(name, options)
+	}
+	if manager := r.DynamicDenyManager(); manager != nil {
+		manager.ServiceDeployed(name, options)
 	}
 
 	if replaced != nil {
@@ -406,8 +367,8 @@ func (r *Router) DeployService(name string, targetURLs, readerURLs []string, opt
 		r.forgetDroppedTargets(name, replaced)
 	}
 
-	if r.dynamicDomainManager != nil {
-		r.dynamicDomainManager.ServiceDeployed(name, options)
+	if manager := r.DynamicDomainManager(); manager != nil {
+		manager.ServiceDeployed(name, options)
 	}
 
 	slog.Info("Deployed", "service", name, "targets", targetURLs, "hosts", options.Hosts, "paths", options.PathPrefixes, "tls", options.TLSEnabled)
@@ -489,12 +450,16 @@ func (r *Router) RemoveService(name string) error {
 		return err
 	}
 
-	if r.dynamicDomainManager != nil {
-		r.dynamicDomainManager.ServiceRemoved(name)
+	if manager := r.DynamicDomainManager(); manager != nil {
+		manager.ServiceRemoved(name)
 	}
 
-	if r.dynamicRedirectManager != nil {
-		r.dynamicRedirectManager.ServiceRemoved(name)
+	if manager := r.DynamicRedirectManager(); manager != nil {
+		manager.ServiceRemoved(name)
+	}
+
+	if manager := r.DynamicDenyManager(); manager != nil {
+		manager.ServiceRemoved(name)
 	}
 
 	return nil

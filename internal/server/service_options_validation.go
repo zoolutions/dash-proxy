@@ -45,6 +45,28 @@ func (so ServiceOptions) validateDynamicRedirects() error {
 	return nil
 }
 
+func (so ServiceOptions) validateDenySource() error {
+	if so.DenySource == "" {
+		if so.DenyInterval != 0 {
+			return fmt.Errorf("%w: deny-interval requires deny-source", ErrServiceOptionsInvalid)
+		}
+		return nil
+	}
+
+	if !strings.HasPrefix(so.DenySource, "/") {
+		parsed, err := url.Parse(so.DenySource)
+		if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Hostname() == "" {
+			return fmt.Errorf("%w: deny-source must be a path or an http(s) URL: %q", ErrServiceOptionsInvalid, so.DenySource)
+		}
+	}
+
+	if so.DenyInterval != 0 && so.DenyInterval < MinDenyInterval {
+		return fmt.Errorf("%w: deny-interval must be at least %s", ErrServiceOptionsInvalid, MinDenyInterval)
+	}
+
+	return nil
+}
+
 // validateACMEDirectory rejects a per-service ACME directory that is not an
 // http(s) URL. The deploy CLI only ever sets the well-known staging constant,
 // but the field arrives over RPC and would otherwise fail much later, inside

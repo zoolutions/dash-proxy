@@ -11,6 +11,7 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/basecamp/kamal-proxy/internal/metrics"
 	"github.com/basecamp/kamal-proxy/internal/server"
 	"github.com/basecamp/kamal-proxy/internal/server/acme"
 	"github.com/basecamp/kamal-proxy/internal/server/acme/providers"
@@ -144,7 +145,7 @@ func (c *runCommand) run(cmd *cobra.Command, args []string) error {
 		return err
 	}
 
-	router := server.NewRouter(globalConfig.StatePath())
+	router := newRouter(&globalConfig)
 
 	if c.recheckTargetsOnRestore {
 		router.EnableTargetRecheckOnRestore()
@@ -210,16 +211,20 @@ func (c *runCommand) run(cmd *cobra.Command, args []string) error {
 	router.SetDynamicRedirectManager(dynamicRedirects)
 	defer dynamicRedirects.Stop()
 
+	// Before Start, so the persisted rules refuse from the first request.
+	dynamicDeny := server.NewDynamicDenyManager(server.DynamicDenyConfig{
+		StatePath:    globalConfig.DynamicDenyStatePath(),
+		RefreshToken: tokenFromEnv("REFRESH_TOKEN"),
+		SourceToken:  tokenFromEnv("DENY_TOKEN"),
+	}, router)
+	router.SetDynamicDenyManager(dynamicDeny)
+	defer dynamicDeny.Stop()
+
 	s := server.NewServer(&globalConfig, router)
 	if err := s.Start(); err != nil {
 		return err
 	}
 	defer s.Stop()
-
-	// After Start, which is what enables the metrics tracker: maps restored
-	// from state were installed against the null tracker and would otherwise
-	// stay invisible until their next successful poll.
-	dynamicRedirects.PublishMetrics()
 
 	if dynamicDomains != nil {
 		// Start after the listeners are bound (pre-flight probes and HTTP-01
@@ -259,4 +264,21 @@ func (c *runCommand) setLogger() error {
 	slog.SetDefault(slog.New(format.NewHandler(os.Stdout, &slog.HandlerOptions{Level: level})))
 
 	return nil
+}
+
+// newRouter enables metrics before it builds the router. Everything that can
+// emit before Start needs the router first: restoring services installs
+// persisted redirect maps and deny rules, and each source's first poll races
+// Start, which would otherwise be the first to install the tracker.
+func newRouter(cfg *server.Config) *server.Router {
+	enableMetrics(cfg)
+	return server.NewRouter(cfg.StatePath())
+}
+
+// enableMetrics installs the Prometheus tracker when a metrics port is set.
+// Server.Start enables it as well, by then a no-op that returns the handler.
+func enableMetrics(cfg *server.Config) {
+	if cfg.MetricsPort != 0 {
+		metrics.Enable()
+	}
 }

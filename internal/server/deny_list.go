@@ -90,6 +90,8 @@ func (l *denyList) deniesAddr(addr netip.Addr) bool {
 }
 
 // deniesNetwork reports whether a deny rules file rule refuses addr on host.
+// The rules polled from --deny-source live on the Service, not here: this list
+// is rebuilt on every redeploy, and they must outlive that.
 func (l *denyList) deniesNetwork(addr netip.Addr, host string) bool {
 	return l.networks.denies(addr, host)
 }
@@ -156,11 +158,15 @@ func (so ServiceOptions) validateDeny() error {
 		return err
 	}
 
+	if err := so.validateDenySource(); err != nil {
+		return err
+	}
+
 	// Same trap as allow-ip: without a declared proxy the header is just
 	// something the client wrote, so honouring it would appear to consult it
 	// while matching the connecting peer instead.
 	if so.hasDenyNetworks() && so.ClientIPHeader != "" && len(so.TrustedProxies) == 0 {
-		return fmt.Errorf("%w: deny-ip or deny-rules-file with client-ip-header requires trusted-proxy, or the header would be ignored while appearing to be honored", ErrServiceOptionsInvalid)
+		return fmt.Errorf("%w: deny-ip, deny-rules-file or deny-source with client-ip-header requires trusted-proxy, or the header would be ignored while appearing to be honored", ErrServiceOptionsInvalid)
 	}
 
 	return nil
@@ -172,9 +178,11 @@ func (so ServiceOptions) hasDenyRules() bool {
 }
 
 // hasDenyNetworks reports whether any deny rule matches the client address,
-// which is what makes trusted-proxy and client-ip-header meaningful for it.
+// which is what makes trusted-proxy and client-ip-header meaningful for it. A
+// deny source counts before its first poll: the service must resolve clients
+// the same way whatever the source publishes.
 func (so ServiceOptions) hasDenyNetworks() bool {
-	return len(so.DenyIPs) > 0 || len(so.DenyRules) > 0
+	return len(so.DenyIPs) > 0 || len(so.DenyRules) > 0 || so.DenySource != ""
 }
 
 // compileDenyRulesOption compiles the DenyRules option, naming the flag the
@@ -227,7 +235,7 @@ func (s *Service) resolveDenyList(options ServiceOptions) *denyList {
 
 	slog.Info("Deny rules enabled", "service", s.name, "deny_ips", options.DenyIPs,
 		"deny_user_agents", options.DenyUserAgents, "deny_rules", rules, "deny_rule_hosts", hosts,
-		"deny_rule_networks", networks, "trusted_proxies", options.TrustedProxies)
+		"deny_rule_networks", networks, "deny_source", options.DenySource, "trusted_proxies", options.TrustedProxies)
 
 	return list
 }
@@ -262,7 +270,7 @@ func (s *Service) rejectDenied(w http.ResponseWriter, r *http.Request) bool {
 	case s.denyRules.deniesAddr(addr):
 		// The address checks run before the User-Agent ones: cheapest first.
 		kind = "ip"
-	case s.denyRules.deniesNetwork(addr, r.Host):
+	case s.denyRules.deniesNetwork(addr, r.Host), s.dynamicDenyRules.Load().denies(addr, r.Host):
 		kind = "network"
 	case s.denyRules.deniesUserAgent(r.Header.Get("User-Agent")):
 		kind = "user_agent"

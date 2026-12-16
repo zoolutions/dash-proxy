@@ -506,6 +506,68 @@ sets stay within 100,000 networks; a host whose set would not fit searches each
 of its rules' sets in turn. Denials count under the `network` rule kind; the metric carries no host
 label, and the log line names the host.
 
+#### Deny rules published by the application
+
+With `--deny-rules-file`, changing the list is a deploy. A platform whose
+tenants come and go can have the application own the list instead, and serve
+the same document from an endpoint the proxy polls:
+
+    dash-proxy deploy service1 --target web-1:3000 --deny-source /internal/proxy/deny --deny-interval 5m
+
+`--deny-source` is a path, resolved against a healthy target of the service
+(the poll goes straight to it, so the rules can never refuse their own poll),
+or an absolute `http(s)://` URL. It is polled about every `--deny-interval`
+(default 5m, minimum 10s; each wait is jittered by ±10%), with
+`ETag`/`If-None-Match` honored. The payload is the `--deny-rules-file`
+document, with the same grammar and limits:
+
+```json
+{"rules": [{"hosts": ["shop.example", "store.example"], "networks": ["203.0.113.0/24"]}]}
+```
+
+Two tokens live in the proxy's environment, not the deploying client's:
+
+* `DASH_PROXY_DENY_TOKEN`, when set, is sent with every poll as
+  `Authorization: Bearer <token>`.
+* `DASH_PROXY_REFRESH_TOKEN` authenticates a nudge that polls every deny
+  source now, so a change applies in seconds rather than at the next interval:
+
+```bash
+curl -X POST -H "Authorization: Bearer $DASH_PROXY_REFRESH_TOKEN" \
+  http://proxy-host/.kamal-proxy/deny/refresh
+```
+
+The nudge carries no rules. It answers `202`, `401` for a wrong token, `429`
+more than once per 10s, and `404` unless both a refresh token and a deny
+source exist.
+
+What happens when the source misbehaves:
+
+* **A document is applied whole or not at all.** One invalid network, an
+  unknown key or a missing `rules` key rejects the document: the last good
+  rules keep serving, and the next poll fetches it again rather than accepting
+  a `304`. Unlike the redirect map, no entry is skipped — a skipped deny rule
+  is a block that silently lapsed.
+* **`{"rules": []}` clears the rules.** A document without `rules` is
+  rejected, so the wrong document from a half-deployed application never wipes
+  them.
+* **A failed poll changes nothing.** A transport error, a non-`200` status or
+  an oversized body keeps the last good rules for as long as it lasts.
+* **Rules survive a restart.** The last good document, its `ETag` and its
+  source are saved to `dynamic-deny.state` in the data directory and enforced
+  from the first request after a restart, before the application is up. A
+  deploy naming a different source keeps the rules and drops the `ETag` until
+  its first poll.
+
+A request is refused when it matches the `--deny-rules-file` rules or the
+polled ones, both counted as `network` in `kamal_proxy_denials_total`.
+`--deny-source` counts as a deny rule for the health check path rule and for
+`--trusted-proxy` and `--client-ip-header`, like `--deny-rules-file`.
+Redeploying without it stops the polls and drops the polled rules and their
+saved state. Polls are counted in `kamal_proxy_dynamic_deny_polls_total`
+(`applied`, `rejected`, `error`), and the polled rules' size in
+`kamal_proxy_dynamic_deny_rules_size` (`hosts`, `networks`).
+
 ### Rate limiting a service per client
 
 To cap how fast a single client may hit a service, deploy it with
@@ -1258,8 +1320,8 @@ dash-proxy deploy service1 --target web-1:3000 --tls \
   --tls-domains-source /api/v1/domains
 ```
 
-The source is polled every 5 minutes (`--tls-domains-interval` to change,
-minimum 10s), resolved against a healthy target of the service — or use an
+The source is polled about every 5 minutes (`--tls-domains-interval` to
+change, minimum 10s; each wait is jittered by ±10%), resolved against a healthy target of the service — or use an
 absolute `http(s)://` URL. `ETag`/`If-None-Match` are honored. The endpoint
 must return:
 

@@ -34,6 +34,8 @@ type EventTracker interface {
 	SetDynamicRedirects(service string, hosts, rules int)
 	TrackDynamicRedirectPoll(service, outcome string)
 	TrackDynamicRedirect(service string, status int)
+	SetDynamicDenyRules(service string, hosts, networks int)
+	TrackDynamicDenyPoll(service, outcome string)
 	TrackDenial(service, rule string)
 	TrackTargetRequest(service, target string, queue, ttfb time.Duration, source string)
 	SetTargetInFlight(service, target string, n int)
@@ -146,6 +148,14 @@ func (d *delegatingTracker) TrackDynamicRedirect(service string, status int) {
 	d.active().TrackDynamicRedirect(service, status)
 }
 
+func (d *delegatingTracker) SetDynamicDenyRules(service string, hosts, networks int) {
+	d.active().SetDynamicDenyRules(service, hosts, networks)
+}
+
+func (d *delegatingTracker) TrackDynamicDenyPoll(service, outcome string) {
+	d.active().TrackDynamicDenyPoll(service, outcome)
+}
+
 func (d *delegatingTracker) TrackDenial(service, rule string) {
 	d.active().TrackDenial(service, rule)
 }
@@ -179,6 +189,8 @@ func (nullTracker) TrackCacheEviction(service, state string)                    
 func (nullTracker) SetDynamicRedirects(service string, hosts, rules int)                      {}
 func (nullTracker) TrackDynamicRedirectPoll(service, outcome string)                          {}
 func (nullTracker) TrackDynamicRedirect(service string, status int)                           {}
+func (nullTracker) SetDynamicDenyRules(service string, hosts, networks int)                   {}
+func (nullTracker) TrackDynamicDenyPoll(service, outcome string)                              {}
 func (nullTracker) TrackDenial(service, rule string)                                          {}
 func (nullTracker) TrackTargetRequest(service, target string, queue, ttfb time.Duration, source string) {
 }
@@ -207,6 +219,8 @@ type prometheusTracker struct {
 	dynamicRedirectMapSize *prometheus.GaugeVec
 	dynamicRedirectPolls   *prometheus.CounterVec
 	dynamicRedirects       *prometheus.CounterVec
+	dynamicDenyRulesSize   *prometheus.GaugeVec
+	dynamicDenyPolls       *prometheus.CounterVec
 
 	// Deny rule metrics
 	denials *prometheus.CounterVec
@@ -350,12 +364,32 @@ func NewPrometheusTracker() *prometheusTracker {
 			[]string{"service", "status"},
 		),
 
+		dynamicDenyRulesSize: prometheus.NewGaugeVec(
+			prometheus.GaugeOpts{
+				Name:      "dynamic_deny_rules_size",
+				Namespace: "kamal",
+				Subsystem: "proxy",
+				Help:      "Size of the deny rules polled from --deny-source, labeled by service and dimension (hosts, networks).",
+			},
+			[]string{"service", "dimension"},
+		),
+
+		dynamicDenyPolls: prometheus.NewCounterVec(
+			prometheus.CounterOpts{
+				Name:      "dynamic_deny_polls_total",
+				Namespace: "kamal",
+				Subsystem: "proxy",
+				Help:      "Deny source poll outcomes, labeled by service and outcome (applied, rejected, error). Rising 'rejected' means the app is publishing documents the proxy refuses while the last good rules keep serving.",
+			},
+			[]string{"service", "outcome"},
+		),
+
 		denials: prometheus.NewCounterVec(
 			prometheus.CounterOpts{
 				Name:      "denials_total",
 				Namespace: "kamal",
 				Subsystem: "proxy",
-				Help:      "Requests refused by --deny-ip, --deny-rules-file or --deny-user-agent, labeled by service and rule kind (ip, network, user_agent, or unreadable when stored rules cannot be read).",
+				Help:      "Requests refused by --deny-ip, --deny-rules-file, --deny-source or --deny-user-agent, labeled by service and rule kind (ip, network, user_agent, or unreadable when stored rules cannot be read).",
 			},
 			[]string{"service", "rule"},
 		),
@@ -427,6 +461,8 @@ func NewPrometheusTracker() *prometheusTracker {
 		tracker.dynamicRedirectMapSize,
 		tracker.dynamicRedirectPolls,
 		tracker.dynamicRedirects,
+		tracker.dynamicDenyRulesSize,
+		tracker.dynamicDenyPolls,
 		tracker.denials,
 		tracker.targetQueue,
 		tracker.targetTTFB,
@@ -509,6 +545,15 @@ func (p *prometheusTracker) TrackDynamicRedirectPoll(service, outcome string) {
 
 func (p *prometheusTracker) TrackDynamicRedirect(service string, status int) {
 	p.dynamicRedirects.WithLabelValues(service, strconv.Itoa(status)).Inc()
+}
+
+func (p *prometheusTracker) SetDynamicDenyRules(service string, hosts, networks int) {
+	p.dynamicDenyRulesSize.WithLabelValues(service, "hosts").Set(float64(hosts))
+	p.dynamicDenyRulesSize.WithLabelValues(service, "networks").Set(float64(networks))
+}
+
+func (p *prometheusTracker) TrackDynamicDenyPoll(service, outcome string) {
+	p.dynamicDenyPolls.WithLabelValues(service, outcome).Inc()
 }
 
 func (p *prometheusTracker) TrackDenial(service, rule string) {

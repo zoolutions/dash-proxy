@@ -231,6 +231,10 @@ func (c Config) DynamicRedirectsStatePath() string {
 	return path.Join(c.dataDirectory(), "dynamic-redirects.state")
 }
 
+func (c Config) DynamicDenyStatePath() string {
+	return path.Join(c.dataDirectory(), "dynamic-deny.state")
+}
+
 // SANCertManagerConfig returns the configuration for the certificate manager,
 // which is the proxy's only ACME system: one account, one cache, one allowlist,
 // both challenge types.
